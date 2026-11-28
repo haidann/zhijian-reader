@@ -1,0 +1,7 @@
+build/
+*.jks
+*.p12
+*.apk
+local.properties
+node_modules/
+.DS_Store

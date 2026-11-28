@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile, readdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../app/assets/ui');
+const fixtures = resolve(process.argv[2]);
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PAPER_PLAYWRIGHT || 'playwright');
+const contentTypes = {
+    html:'text/html; charset=utf-8', js:'text/javascript; charset=utf-8', mjs:'text/javascript; charset=utf-8',
+    css:'text/css; charset=utf-8', wasm:'application/wasm',
+};
+const server = createServer(async (request, response) => {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    const filename = resolve(root, decodeURIComponent(path === '/' ? '/index.html' : path).slice(1));
+    try {
+        if (!filename.startsWith(root + sep)) throw Error('Invalid path');
+        const file = await readFile(filename);
+        response.setHeader('Content-Type', contentTypes[filename.split('.').at(-1)] || 'application/octet-stream');
+        response.end(file);
+    } catch {
+        response.writeHead(404).end();
+    }
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+let browser;
+try {
+    browser = await chromium.launch({ executablePath:process.env.PAPER_CHROMIUM, headless:true,
+        args:['--disable-background-networking','--disable-component-update'] });
+    const page = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
+    page.setDefaultTimeout(9000);
+    const fatal = [];
+    page.on('pageerror', error => fatal.push(error.message));
+    page.on('console', message => {
+        if (message.type() === 'error' && !message.text().includes('favicon.ico')) {
+            console.log('Browser:', message.text().slice(0, 250));
+        }
+    });
+    await page.goto('http://127.0.0.1:' + server.address().port);
+
+    const surface = page.locator('#surface');
+    const novel = page.locator('article.novel');
+    const expectText = (selector, text) => page.waitForFunction(
+        ({ selector, text }) => document.querySelector(selector)?.textContent.includes(text), { selector, text });
+    const change = async (key, value) => {
+        await page.locator('#reader-settings').click();
+        await page.locator('[data-setting="' + key + '"][data-value="' + value + '"]').click();
+        const done = page.locator('[data-close="settings"]');
+        try { await done.click(); }
+        catch (error) {
+            console.log(await surface.evaluate(node => ({
+                scrollWidth:node.scrollWidth, clientWidth:node.clientWidth, screen:innerWidth,
+                viewport:visualViewport.width, documentWidth:document.documentElement.scrollWidth,
+                done:document.querySelector('[data-close="settings"]').getBoundingClientRect().toJSON(),
+            })));
+            await page.screenshot({ path:resolve(fixtures, 'qa-settings-error.png') });
+            throw error;
+        }
+    };
+
+    await page.locator('#sample-book').click();
+    await expectText('.novel', '计算机和一部旧收音机');
+    await change('script', 'taiwan');
+    await expectText('.novel', '計算機和一部舊收音機');
+    await expectText('.novel', '軟體');
+    await change('layout', 'vertical');
+    await page.locator('article.novel.vertical').waitFor();
+    assert.equal(await novel.evaluate(node => getComputedStyle(node).writingMode), 'vertical-rl');
+    assert.equal(await surface.evaluate(node => getComputedStyle(node).direction), 'rtl');
+    assert.ok(await surface.evaluate(node => node.scrollWidth > node.clientWidth + 50));
+    await page.locator('#next').click();
+    assert.ok(await surface.evaluate(node => node.scrollLeft < -20));
+    const prior = await surface.evaluate(node => node.scrollLeft);
+    await page.locator('#bookmark').click();
+    await page.locator('#back').click();
+    await page.locator('#sample-book').click();
+    await page.waitForFunction(() => document.querySelector('#surface').scrollLeft < -20);
+    assert.ok(Math.abs(await surface.evaluate(node => node.scrollLeft) - prior) < 7);
+    await change('script','original');
+    await expectText('.novel','计算机');
+    await change('script','simplified');
+    await expectText('.novel','计算机');
+    await change('theme','night');
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'night');
+    await page.screenshot({ path:resolve(fixtures, 'qa-vertical.png') });
+    await page.locator('#back').click();
+    console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume and night theme');
+
+    const inputs = (await readdir(fixtures)).filter(name => /\.(txt|epub|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
+    await page.locator('#browser-files').setInputFiles(inputs.map(name => resolve(fixtures, name)));
+    for (const [name, text] of [['简体测试', '简体小说'], ['繁體測試', '图书'], ['樣本小說', '电子书']]) {
+        await page.getByRole('button', { name:new RegExp(name) }).filter({ has:page.locator('strong') }).click();
+        await expectText('.novel', text);
+        assert.notEqual(await page.locator('.novel').textContent(), '');
+        await page.locator('#back').click();
+    }
+    console.log('PASS file picker, TXT UTF-8/GBK, EPUB import and Traditional to Simplified');
+    for (const filename of inputs.filter(name => name.startsWith('sample-'))) {
+        const title = filename.replace(/\.[^.]+$/, '');
+        await page.getByRole('button', { name:new RegExp(title) }).filter({ has:page.locator('strong') }).click();
+        await page.waitForFunction(() => (document.querySelector('.novel')?.textContent.trim().length ?? 0) > 20);
+        await page.locator('#back').click();
+        console.log('PASS public MOBI/KF8 sample:', filename);
+    }
+
+    for (const suffix of ['cbz', 'cb7', 'cbr']) {
+        const names = inputs.filter(name => name.endsWith('.' + suffix));
+        assert.ok(names.length, 'Missing archive fixture for ' + suffix);
+        for (const filename of names) {
+            const title = filename.slice(0, -4);
+            await page.getByRole('button', { name:new RegExp(title) }).filter({ has:page.locator('strong') }).click();
+            await page.waitForFunction(() => {
+                const image = document.querySelector('.comic-page img');
+                return image && image.complete && image.naturalWidth > 0;
+            });
+            await expectText('#progress', '1 / 3');
+            await page.locator('#next').click();
+            await expectText('#progress', '2 / 3');
+            await page.waitForFunction(() => {
+                const image = document.querySelector('.comic-page img');
+                return image && image.complete && image.naturalWidth === 75;
+            });
+            await page.locator('#back').click();
+            console.log('PASS image archive, natural order and page advance:', filename);
+        }
+    }
+    assert.deepEqual(fatal, []);
+} finally {
+    await browser?.close();
+    server.close();
+}

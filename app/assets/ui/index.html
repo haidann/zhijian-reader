@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>纸间</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./app.js"></script>
+</head>
+<body>
+    <main id="library">
+        <header class="shelf-header">
+            <div class="wordmark"><span class="book-mark" aria-hidden="true"></span><h1>纸间</h1></div>
+            <button class="quiet" id="library-settings" type="button">设置</button>
+        </header>
+        <section class="library-content" aria-labelledby="shelf-label">
+            <div class="shelf-heading">
+                <div><h2 id="shelf-label">我的书架</h2><p id="shelf-count">0 本藏书</p></div>
+                <button class="primary" id="import-files" type="button"><span aria-hidden="true">＋</span> 导入</button>
+            </div>
+            <div class="shelf-tools">
+                <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="搜索书名" aria-label="搜索书名"></label>
+                <button class="secondary" id="import-folder" type="button">图片目录</button>
+            </div>
+            <nav class="tabs" aria-label="书架分类">
+                <button data-category="all" aria-pressed="true" type="button">全部</button>
+                <button data-category="novel" aria-pressed="false" type="button">小说</button>
+                <button data-category="comic" aria-pressed="false" type="button">漫画及 PDF</button>
+            </nav>
+            <p class="import-status" id="import-status" role="status" hidden></p>
+            <ul id="books" class="shelf-list"></ul>
+            <section class="empty" id="empty">
+                <span class="empty-book" aria-hidden="true"></span>
+                <h3 id="empty-title">书架空着</h3>
+                <p id="empty-description">导入手机里的小说或漫画，随时离线阅读。</p>
+                <button id="sample-book" class="secondary" type="button">试读 MOBI</button>
+            </section>
+        </section>
+        <footer class="shelf-footer">本机书库 <span id="release-version">v0.1.0</span></footer>
+    </main>
+
+    <section id="reader" aria-label="阅读器" hidden>
+        <header class="reader-header">
+            <button id="back" class="quiet back" type="button" aria-label="返回书架">‹</button>
+            <div class="reader-heading"><h2 id="reader-title"></h2><p id="reader-chapter"></p></div>
+            <button id="toc" class="quiet" type="button">目录</button>
+            <button id="reader-settings" class="quiet" type="button">设置</button>
+        </header>
+        <div class="reading-area">
+            <div id="surface" tabindex="0" aria-label="书籍内容"></div>
+            <p id="reader-message" role="status" hidden></p>
+        </div>
+        <footer class="reader-footer" id="reader-controls">
+            <div class="progress-line" aria-hidden="true"><span id="progress-line"></span></div>
+            <div class="reader-buttons">
+                <button id="previous" type="button">‹ 上一页</button>
+                <button id="bookmark" class="quiet" type="button" aria-label="添加书签">＋书签</button>
+                <span id="progress" aria-live="off"></span>
+                <button id="next" type="button">下一页 ›</button>
+            </div>
+        </footer>
+    </section>
+
+    <dialog id="settings">
+        <div class="dialog-heading"><h2>阅读设置</h2><button class="quiet" data-close="settings" type="button">完成</button></div>
+        <fieldset><legend>主题</legend><div class="choices">
+            <button data-setting="theme" data-value="day" type="button">日间</button>
+            <button data-setting="theme" data-value="paper" type="button">纸色</button>
+            <button data-setting="theme" data-value="night" type="button">夜间</button>
+        </div></fieldset>
+        <fieldset data-for="novel"><legend>小说排版</legend><div class="choices">
+            <button data-setting="layout" data-value="horizontal" type="button">横排</button>
+            <button data-setting="layout" data-value="vertical" type="button">直排 · 右起</button>
+        </div></fieldset>
+        <fieldset data-for="novel"><legend>小说字形</legend><div class="choices">
+            <button data-setting="script" data-value="original" type="button">原文</button>
+            <button data-setting="script" data-value="simplified" type="button">简体</button>
+            <button data-setting="script" data-value="taiwan" type="button">台灣繁體</button>
+        </div></fieldset>
+        <fieldset data-for="novel" id="encoding-setting" hidden><legend>TXT 编码</legend><div class="choices">
+            <button data-setting="encoding" data-value="auto" type="button">自动</button>
+            <button data-setting="encoding" data-value="utf-8" type="button">UTF-8</button>
+            <button data-setting="encoding" data-value="gb18030" type="button">GBK</button>
+            <button data-setting="encoding" data-value="big5" type="button">Big5</button>
+        </div></fieldset>
+        <fieldset data-for="novel"><legend>文字大小与行距</legend>
+            <label class="slider">字号 <input type="range" id="font-size" min="15" max="34" step="1"><output for="font-size"></output></label>
+            <label class="slider">行距 <input type="range" id="line-spacing" min="1.4" max="2.4" step=".1"><output for="line-spacing"></output></label>
+        </fieldset>
+        <fieldset data-for="comic"><legend>漫画阅读方向</legend><div class="choices">
+            <button data-setting="comic" data-value="ltr" type="button">左到右</button>
+            <button data-setting="comic" data-value="rtl" type="button">右到左</button>
+            <button data-setting="comic" data-value="scroll" type="button">条漫</button>
+        </div></fieldset>
+    </dialog>
+
+    <dialog id="contents">
+        <div class="dialog-heading"><h2 id="contents-title">目录</h2><button class="quiet" data-close="contents" type="button">完成</button></div>
+        <form id="jump-form" hidden><label>跳到第 <input id="jump-page" type="number" required min="1" inputmode="numeric"> 页</label><button class="secondary" type="submit">跳转</button></form>
+        <div id="contents-list"></div>
+        <h3 id="bookmarks-heading">书签</h3>
+        <div id="bookmarks-list"></div>
+    </dialog>
+    <dialog id="remove-book">
+        <form method="dialog">
+            <div class="dialog-heading"><h2>从书架移除</h2></div>
+            <p id="remove-name"></p>
+            <p class="muted">手机中的原文件会保留。</p>
+            <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" value="remove">移除</button></div>
+        </form>
+    </dialog>
+    <input id="browser-files" type="file" multiple hidden>
+    <div role="status" id="toast" hidden></div>
+</body>
+</html>

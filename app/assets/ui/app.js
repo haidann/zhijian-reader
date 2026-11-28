@@ -1,0 +1,324 @@
+import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText } from './formats.js';
+import { Reader, convert } from './reader.js';
+
+const element = id => document.getElementById(id);
+const bridge = window.PaperAndroid;
+const preview = new Map();
+const standard = { theme:'paper', layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'ltr' };
+const PREFS = 'paper.preferences';
+const LOCATIONS = 'paper.locations';
+const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
+
+function getStored(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+    catch { return fallback; }
+}
+
+let prefs = { ...standard, ...getStored(PREFS, {}) };
+const locations = getStored(LOCATIONS, {});
+let items = [];
+let category = 'all';
+let active = null;
+let toastTimer;
+let saveTimer;
+let pendingRemoval;
+
+function saveLocations() {
+    clearTimeout(saveTimer);
+    localStorage.setItem(LOCATIONS, JSON.stringify(locations));
+}
+window.addEventListener('pagehide', saveLocations);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocations(); });
+
+const reader = new Reader((book, position) => {
+    const record = locations[book.id] ??= {};
+    record.position = position;
+    record.lastRead = Date.now();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveLocations, 150);
+});
+
+function toast(text) {
+    clearTimeout(toastTimer);
+    const node = element('toast');
+    node.textContent = text;
+    node.hidden = false;
+    toastTimer = setTimeout(() => { node.hidden = true; }, 3400);
+}
+
+function libraryData() {
+    if (bridge) {
+        try { items = JSON.parse(bridge.books()); }
+        catch { items = []; }
+    } else {
+        items = [...preview.values()].map(value => value.item);
+    }
+    return items;
+}
+
+function sizeLabel(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function visibleItems() {
+    const term = element('search').value.trim().toLocaleLowerCase();
+    return items.filter(item => {
+        const content = NOVELS.has(item.format) ? 'novel' : 'comic';
+        return (category === 'all' || category === content) && bookTitle(item).toLocaleLowerCase().includes(term);
+    }).sort((a,b) => (locations[b.id]?.lastRead || b.added) - (locations[a.id]?.lastRead || a.added));
+}
+
+function displayShelf() {
+    libraryData();
+    element('shelf-count').textContent = items.length + ' 本藏书';
+    const books = visibleItems();
+    const list = element('books');
+    list.replaceChildren();
+    for (const item of books) {
+        const row = document.createElement('li');
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'book-row';
+        const title = bookTitle(item);
+        const cover = nodeWithText('span', labelFormat(item));
+        cover.className = 'book-cover' + (NOVELS.has(item.format) ? '' : ' comic');
+        cover.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.className = 'book-copy';
+        const position = locations[item.id]?.position;
+        text.append(nodeWithText('strong', title), nodeWithText('small', [
+            labelFormat(item), sizeLabel(item.size),
+            position && (NOVELS.has(item.format) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
+        ].filter(Boolean).join(' · ')));
+        open.append(cover, text);
+        open.addEventListener('click', () => openBook(item));
+        const more = nodeWithText('button', '⋯');
+        more.type = 'button';
+        more.className = 'quiet book-more';
+        more.setAttribute('aria-label', '移除《' + title + '》');
+        more.addEventListener('click', () => {
+            pendingRemoval = item;
+            element('remove-name').textContent = '《' + title + '》';
+            element('remove-book').returnValue = '';
+            element('remove-book').showModal();
+        });
+        row.append(open, more);
+        list.append(row);
+    }
+    element('empty').hidden = books.length !== 0;
+    element('empty-title').textContent = items.length ? '没有匹配的书籍' : '书架空着';
+    element('empty-description').textContent = items.length ? '换个书名或查看全部藏书。' : '导入手机里的小说或漫画，随时离线阅读。';
+    element('sample-book').hidden = items.length !== 0;
+}
+
+async function getSource(item) {
+    if (preview.has(item.id)) return preview.get(item.id).file;
+    const url = item.id === SAMPLE.id ? './sample.mobi' : '/book/' + item.id + '/content';
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('书籍文件丢失，请重新导入。');
+    return new File([await response.blob()], item.name);
+}
+
+function openBook(item) {
+    active = item;
+    element('library').hidden = true;
+    element('reader').hidden = false;
+    reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
+}
+
+function backToShelf() {
+    if (!active) return false;
+    saveLocations();
+    reader.close();
+    active = null;
+    element('reader').hidden = true;
+    element('library').hidden = false;
+    displayShelf();
+    return true;
+}
+
+function back() {
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog) {
+        dialog.close();
+        return true;
+    }
+    return backToShelf();
+}
+window.paperBack = back;
+
+function applySettings() {
+    const root = document.documentElement;
+    root.dataset.theme = prefs.theme;
+    root.style.setProperty('--reading-size', prefs.font + 'px');
+    root.style.setProperty('--leading', prefs.leading);
+    bridge?.applyTheme(prefs.theme);
+    const isNovel = active && NOVELS.has(active.format);
+    for (const group of document.querySelectorAll('#settings fieldset[data-for]')) {
+        group.hidden = !active ? group.dataset.for === 'comic' || group.id === 'encoding-setting'
+            : group.dataset.for !== (isNovel ? 'novel' : 'comic');
+        if (group.id === 'encoding-setting') group.hidden = active?.format !== 'txt';
+    }
+    for (const choice of document.querySelectorAll('[data-setting]')) {
+        choice.setAttribute('aria-pressed', String(prefs[choice.dataset.setting] === choice.dataset.value));
+    }
+    element('font-size').value = prefs.font;
+    element('font-size').nextElementSibling.textContent = prefs.font;
+    element('line-spacing').value = prefs.leading;
+    element('line-spacing').nextElementSibling.textContent = prefs.leading.toFixed(1);
+}
+
+function updateSetting(key, value) {
+    prefs = { ...prefs, [key]:value };
+    localStorage.setItem(PREFS, JSON.stringify(prefs));
+    applySettings();
+    reader.settings(prefs);
+}
+
+function openSettings() {
+    applySettings();
+    element('settings').showModal();
+}
+
+function contents() {
+    if (!reader.count) return;
+    const novel = reader.isNovel;
+    const list = element('contents-list');
+    list.replaceChildren();
+    element('contents-title').textContent = novel ? '目录' : '跳页';
+    element('jump-form').hidden = novel;
+    if (novel) {
+        for (const item of reader.toc) {
+            const button = nodeWithText('button', convert(item.label, prefs.script));
+            button.type = 'button';
+            button.setAttribute('aria-current', String(item.index === reader.index));
+            button.style.paddingInlineStart = (10 + Math.min(item.level || 0, 5) * 11) + 'px';
+            button.addEventListener('click', () => {
+                element('contents').close();
+                reader.show(item.index, 0, item);
+            });
+            list.append(button);
+        }
+    } else {
+        const jump = element('jump-page');
+        jump.max = reader.count;
+        jump.value = reader.index + 1;
+    }
+    const bookmarks = element('bookmarks-list');
+    bookmarks.replaceChildren();
+    const stored = locations[active.id]?.bookmarks ?? [];
+    element('bookmarks-heading').hidden = stored.length === 0;
+    for (const bookmark of stored) {
+        const button = nodeWithText('button', novel
+            ? convert(bookmark.chapter, prefs.script) + ' · ' + Math.floor(bookmark.ratio * 100) + '%'
+            : '第 ' + (bookmark.index + 1) + ' 页');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+            element('contents').close();
+            reader.show(bookmark.index, bookmark.ratio);
+        });
+        bookmarks.append(button);
+    }
+    element('contents').showModal();
+}
+
+function addBookmark() {
+    if (!active || !reader.count) return;
+    const record = locations[active.id] ??= {};
+    const bookmarks = record.bookmarks ??= [];
+    const position = reader.position();
+    if (bookmarks.some(item => item.index === position.index && Math.abs(item.ratio - position.ratio) < .02)) {
+        toast('这里已经留有书签');
+        return;
+    }
+    bookmarks.unshift({ ...position, chapter:reader.chapterName });
+    if (bookmarks.length > 100) bookmarks.pop();
+    saveLocations();
+    toast('已添加书签');
+}
+
+window.paperImportStarted = () => {
+    const status = element('import-status');
+    status.textContent = '正在将所选文件复制到本机书库…';
+    status.hidden = false;
+};
+
+window.paperImportFinished = (imported, problems) => {
+    displayShelf();
+    const status = element('import-status');
+    status.textContent = imported.length ? '已导入 ' + imported.length + ' 项。' : '';
+    if (problems.length) status.textContent += problems[0] + (problems.length > 1 ? ' 等 ' + problems.length + ' 项。' : '');
+    status.hidden = !status.textContent;
+};
+
+element('import-files').onclick = () => bridge ? bridge.selectFiles() : element('browser-files').click();
+element('import-folder').onclick = () => bridge ? bridge.selectFolder() : toast('图片目录导入可在 Android 版使用');
+element('browser-files').onchange = event => {
+    const imported = [];
+    const failures = [];
+    for (const file of event.target.files) {
+        const format = extension(file.name);
+        if (!NOVELS.has(format) && !COMICS.has(format)) {
+            failures.push('无法识别 ' + file.name);
+            continue;
+        }
+        const item = { id:crypto.randomUUID(), name:file.name, format, size:file.size, added:Date.now() };
+        preview.set(item.id, { item, file });
+        imported.push(item);
+    }
+    window.paperImportFinished(imported, failures);
+    event.target.value = '';
+};
+element('remove-book').addEventListener('close', event => {
+    const item = pendingRemoval;
+    pendingRemoval = null;
+    if (event.target.returnValue !== 'remove' || !item) return;
+    const removed = bridge ? bridge.deleteBook(item.id) : preview.delete(item.id);
+    if (!removed) return toast('移除失败');
+    delete locations[item.id];
+    saveLocations();
+    displayShelf();
+});
+element('search').oninput = displayShelf;
+for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = () => {
+    category = tab.dataset.category;
+    for (const item of document.querySelectorAll('[data-category]')) item.setAttribute('aria-pressed', String(item === tab));
+    displayShelf();
+};
+element('sample-book').onclick = () => openBook(SAMPLE);
+element('back').onclick = backToShelf;
+element('reader-settings').onclick = openSettings;
+element('library-settings').onclick = openSettings;
+element('previous').onclick = () => reader.step(-1);
+element('next').onclick = () => reader.step(1);
+element('toc').onclick = contents;
+element('bookmark').onclick = addBookmark;
+element('jump-form').onsubmit = event => {
+    event.preventDefault();
+    element('contents').close();
+    reader.show(Number(element('jump-page').value) - 1);
+};
+for (const button of document.querySelectorAll('[data-close]')) {
+    button.onclick = () => element(button.dataset.close).close();
+}
+for (const choice of document.querySelectorAll('[data-setting]')) {
+    choice.onclick = () => updateSetting(choice.dataset.setting, choice.dataset.value);
+}
+for (const [id, name] of [['font-size','font'],['line-spacing','leading']]) {
+    const slider = element(id);
+    slider.oninput = () => { slider.nextElementSibling.textContent = slider.value; };
+    slider.onchange = () => updateSetting(name, Number(slider.value));
+}
+document.addEventListener('keydown', event => {
+    if (!active || document.querySelector('dialog[open]') || event.target.matches('input')) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const forward = reader.isReversed ? 'ArrowLeft' : 'ArrowRight';
+        reader.step(event.key === forward ? 1 : -1);
+        event.preventDefault();
+    }
+});
+
+applySettings();
+displayShelf();
