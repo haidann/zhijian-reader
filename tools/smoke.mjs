@@ -39,7 +39,15 @@ try {
             console.log('Browser:', message.text().slice(0, 250));
         }
     });
+    await page.addInitScript(() => {
+        if (!localStorage.getItem('paper.preferences')) {
+            localStorage.setItem('paper.preferences', JSON.stringify({ comic:'ltr', palette:'iris' }));
+        }
+    });
     await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.locator('#library-settings').click();
+    assert.equal(await page.locator('[data-setting="palette"][data-value="iris"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('[data-close="settings"]').click();
 
     const surface = page.locator('#surface');
     const novel = page.locator('article.novel');
@@ -95,6 +103,11 @@ try {
         await page.getByRole('button', { name:new RegExp(name) }).filter({ has:page.locator('strong') }).click();
         await expectText('.novel', text);
         assert.notEqual(await page.locator('.novel').textContent(), '');
+        if (name === '樣本小說') {
+            await page.locator('#toc').click();
+            await page.locator('#contents-list').getByRole('button', { name:'第一章 山路' }).click();
+            await page.waitForFunction(() => document.querySelector('.novel [data-book-id="chapter"]'));
+        }
         await page.locator('#back').click();
     }
     console.log('PASS file picker, TXT UTF-8/GBK, EPUB import and Traditional to Simplified');
@@ -106,8 +119,33 @@ try {
         console.log('PASS public MOBI/KF8 sample:', filename);
     }
 
+    async function comicImage(width) {
+        await page.waitForFunction(width => {
+            const image = document.querySelector('.comic-page img');
+            return image?.complete && image.naturalWidth === width;
+        }, width);
+    }
+    for (const filename of ['comic-mobi6.mobi', 'comic-kf8.azw3']) {
+        const title = filename.replace(/\.[^.]+$/, '');
+        const book = page.getByRole('button', { name:new RegExp(title) }).filter({ has:page.locator('strong') });
+        await book.click();
+        await expectText('#progress', '1 / 3');
+        await comicImage(75);
+        assert.equal(await page.locator('#next').textContent(), filename.endsWith('azw3') ? '‹ 下一页' : '下一页 ›');
+        await page.locator('#next').click();
+        await comicImage(62);
+        await page.locator('#back').click();
+        await book.click();
+        await expectText('#progress', '2 / 3');
+        await comicImage(62);
+        await page.locator('#next').click();
+        await comicImage(82);
+        await page.locator('#back').click();
+        console.log('PASS embedded images, reading direction, page order, resume:', filename);
+    }
+
     for (const suffix of ['cbz', 'cb7', 'cbr']) {
-        const names = inputs.filter(name => name.endsWith('.' + suffix));
+        const names = inputs.filter(name => name.endsWith('.' + suffix) && !name.startsWith('strip-'));
         assert.ok(names.length, 'Missing archive fixture for ' + suffix);
         for (const filename of names) {
             const title = filename.slice(0, -4);
@@ -127,6 +165,18 @@ try {
             console.log('PASS image archive, natural order and page advance:', filename);
         }
     }
+    const strip = page.getByRole('button', { name:/strip-resume/ }).filter({ has:page.locator('strong') });
+    await strip.click();
+    await change('comic', 'scroll');
+    await page.waitForFunction(() => document.querySelector('.strip img')?.naturalHeight === 12000);
+    await surface.evaluate(node => { node.scrollTop = 2450; });
+    await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem('paper.locations')))
+        .some(record => record.novel === false && record.position.ratio > .1 && record.position.ratio < .4));
+    await page.locator('#back').click();
+    await strip.click();
+    await page.waitForFunction(() => Math.abs(document.querySelector('#surface').scrollTop - 2450) < 5);
+    await page.locator('#back').click();
+    console.log('PASS long strip restored the offset within the first image');
     assert.deepEqual(fatal, []);
 
     const native = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });

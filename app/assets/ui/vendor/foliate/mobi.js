@@ -126,6 +126,7 @@ const EXTH_RECORD_TYPE = {
     113: ['asin'],
     121: ['boundary', 'uint'],
     122: ['fixedLayout'],
+    123: ['bookType'],
     125: ['numResources', 'uint'],
     126: ['originalResolution'],
     127: ['zeroGutter'],
@@ -497,10 +498,13 @@ class PDB {
             (_, i) => getUint(buffer.slice(i * 8, i * 8 + 4)))
             .map((x, i, a) => [x, a[i + 1]])
     }
-    loadRecord(index) {
+    recordBlob(index) {
         const offsets = this.#offsets[index]
         if (!offsets) throw new RangeError('Record index out of bounds')
-        return this.#file.slice(...offsets).arrayBuffer()
+        return this.#file.slice(...offsets)
+    }
+    loadRecord(index) {
+        return this.recordBlob(index).arrayBuffer()
     }
     async loadMagic(index) {
         const start = this.#offsets[index][0]
@@ -599,13 +603,18 @@ export class MOBI extends PDB {
         return super.loadMagic(this.#start + index)
     }
     loadText(index) {
+        if (index < 0 || index >= this.headers.palmdoc.numTextRecords)
+            return Promise.reject(new RangeError('MOBI text record index out of bounds'))
         return this.loadRecord(index + 1)
             .then(buf => new Uint8Array(buf))
             .then(this.#removeTrailingEntries)
             .then(this.#decompress)
     }
+    getResource(index) {
+        return super.recordBlob(this.#resourceStart + index)
+    }
     async loadResource(index) {
-        const buf = await super.loadRecord(this.#resourceStart + index)
+        const buf = await this.getResource(index).arrayBuffer()
         const magic = getString(buf.slice(0, 4))
         if (magic === 'FONT') return getFont(buf, this.unzlib)
         if (magic === 'VIDE' || magic === 'AUDI') return buf.slice(12)
@@ -951,7 +960,8 @@ class KF8 {
     #rawHead = new Uint8Array()
     #rawTail = new Uint8Array()
     #lastLoadedHead = -1
-    #lastLoadedTail = -1
+    #loadedTailRecords = 0
+    #rawLoading = Promise.resolve()
     #type = MIME.XHTML
     #inlineMap = new Map()
     constructor(mobi) {
@@ -1043,7 +1053,7 @@ class KF8 {
             console.warn(e)
         }
 
-        const { exth } = this.mobi.headers
+        const exth = this.mobi.headers.exth ?? {}
         this.dir = exth.pageProgressionDirection
         this.rendition = {
             layout: exth.fixedLayout === 'true' ? 'pre-paginated' : 'reflowable',
@@ -1094,7 +1104,7 @@ class KF8 {
         const newData = await event.detail.data
         const newType = await event.detail.type
         const doc = newType === MIME.SVG ? this.parser.parseFromString(newData, newType) : null
-        return [new Blob([newData], { newType }),
+        return [new Blob([newData], { type: newType }),
             // SVG wrappers need to be inlined
             // as browsers don't allow external resources when loading SVG as an image
             doc?.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'image')?.length
@@ -1115,7 +1125,13 @@ class KF8 {
     // NOTE: there doesn't seem to be a way to access text randomly?
     // how to know the decompressed size of the records without decompressing?
     // 4096 is just the maximum size
-    async loadRaw(start, end) {
+    loadRaw(start, end) {
+        // TOC links and sections share the same decompression buffers.
+        const operation = this.#rawLoading.then(() => this.#readRaw(start, end))
+        this.#rawLoading = operation.catch(() => {})
+        return operation
+    }
+    async #readRaw(start, end) {
         // here we load either from the front or back until we have reached the
         // required offsets; at worst you'd have to load half the book at once
         const distanceHead = end - this.#rawHead.length
@@ -1124,18 +1140,19 @@ class KF8 {
         // load from the start
         if (distanceHead < 0 || distanceHead < distanceEnd) {
             while (this.#rawHead.length < end) {
-                const index = ++this.#lastLoadedHead
+                const index = this.#lastLoadedHead + 1
                 const data = await this.mobi.loadText(index)
                 this.#rawHead = concatTypedArray(this.#rawHead, data)
+                this.#lastLoadedHead = index
             }
             return this.#rawHead.slice(start, end)
         }
         // load from the end
         while (this.#fullRawLength - this.#rawTail.length > start) {
-            const index = this.mobi.headers.palmdoc.numTextRecords - 1
-                - (++this.#lastLoadedTail)
+            const index = this.mobi.headers.palmdoc.numTextRecords - 1 - this.#loadedTailRecords
             const data = await this.mobi.loadText(index)
             this.#rawTail = concatTypedArray(data, this.#rawTail)
+            this.#loadedTailRecords++
         }
         const rawTailStart = this.#fullRawLength - this.#rawTail.length
         return this.#rawTail.slice(start - rawTailStart, end - rawTailStart)
@@ -1167,7 +1184,8 @@ class KF8 {
     }
     async createDocument(section) {
         const str = await this.loadText(section)
-        return this.parser.parseFromString(str, this.#type)
+        const doc = this.parser.parseFromString(str, this.#type)
+        return doc.querySelector('parsererror') ? this.parser.parseFromString(str, MIME.HTML) : doc
     }
     async loadSection(section) {
         if (this.#cache.has(section)) return this.#cache.get(section)

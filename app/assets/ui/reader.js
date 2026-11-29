@@ -30,11 +30,14 @@ export class Reader {
         this.comicGestures();
     }
 
-    get isNovel() { return this.item && NOVELS.has(this.item.format); }
+    get isNovel() { return this.engine ? Boolean(this.engine.sections) : NOVELS.has(this.item?.format); }
     get count() { return this.isNovel ? this.engine?.sections.length || 0 : this.engine?.pages.length || 0; }
     get isVertical() { return this.isNovel && this.prefs.layout === 'vertical'; }
     get isStrip() { return !this.isNovel && this.prefs.comic === 'scroll'; }
-    get isReversed() { return this.isVertical || (!this.isNovel && this.prefs.comic === 'rtl'); }
+    get isReversed() {
+        return this.isVertical || (!this.isNovel && (this.prefs.comic === 'rtl'
+            || (this.prefs.comic === 'auto' && this.engine?.direction === 'rtl')));
+    }
     get chapterName() {
         if (!this.isNovel) return '';
         return this.toc?.findLast(item => item.index <= this.index)?.label ?? '第 ' + (this.index + 1) + ' 节';
@@ -65,7 +68,7 @@ export class Reader {
             }
             this.engine = engine;
             if (!this.count) throw new Error('文件里没有可显示的内容。');
-            this.toc = engine.toc?.length ? engine.toc : novel
+            this.toc = engine.toc?.length ? engine.toc : this.isNovel
                 ? engine.sections.map((_, index) => ({ index, label:'第 ' + (index + 1) + ' 节' }))
                 : [];
             if (engine.title) byId('reader-title').textContent = convert(engine.title, prefs.script);
@@ -86,6 +89,7 @@ export class Reader {
         this.draw++;
         this.observer?.disconnect();
         this.observer = null;
+        this.stripRestore = null;
         this.engine?.dispose?.()?.catch?.(error => console.warn(error));
         this.engine = null;
         this.item = null;
@@ -115,7 +119,8 @@ export class Reader {
 
     async image(index) {
         if (!this.images.has(index)) {
-            const pending = Promise.resolve().then(() => this.engine.load(index));
+            const engine = this.engine;
+            const pending = Promise.resolve().then(() => engine.load(index));
             this.images.set(index, pending);
         }
         return this.images.get(index);
@@ -166,7 +171,7 @@ export class Reader {
     position() { return { index:this.index, ratio:this.ratio }; }
 
     persist() {
-        if (this.item && this.engine && this.count) this.onPosition(this.item, this.position());
+        if (this.item && this.engine && this.count) this.onPosition(this.item, this.position(), this.isNovel);
         this.refresh();
     }
 
@@ -246,15 +251,19 @@ export class Reader {
                 this.ratio = ratio;
                 this.persist();
             }
-        } else if (this.isStrip) {
+        } else if (this.isStrip && !this.stripRestore && surface.scrollTop !== this.lastStripOffset) {
+            this.lastStripOffset = surface.scrollTop;
             const bounds = surface.getBoundingClientRect();
-            const page = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height * .4)
+            const page = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 1)
                 ?.closest('[data-page]');
-            if (page && Number(page.dataset.page) !== this.index) {
-                this.index = Number(page.dataset.page);
-                this.evictImages(this.index, 12);
-                this.persist();
-            }
+            if (!page || page.classList.contains('loading') || !page.firstElementChild) return;
+            const index = Number(page.dataset.page);
+            const frame = page.getBoundingClientRect();
+            const ratio = clamp((bounds.top - frame.top) / Math.max(1, frame.height), 0, 1);
+            if (index !== this.index) this.evictImages(index, 12);
+            this.index = index;
+            this.ratio = ratio;
+            this.persist();
         }
     }
 
@@ -263,8 +272,7 @@ export class Reader {
         this.index = clamp(Math.floor(Number(index) || 0), 0, this.count - 1);
         this.ratio = clamp(Number(ratio) || 0, 0, 1);
         if (this.isStrip && this.observer) {
-            surface.querySelector('[data-page="' + this.index + '"]')?.scrollIntoView({ block:'start' });
-            this.persist();
+            this.restoreStrip(surface.querySelector('[data-page="' + this.index + '"]'));
             return;
         }
         const renderId = ++this.draw;
@@ -397,10 +405,39 @@ export class Reader {
         }
         surface.className = 'comic-surface';
         surface.replaceChildren(strip);
-        strip.children[this.index]?.scrollIntoView({ block:'start' });
+        this.restoreStrip(strip.children[this.index]);
+    }
+
+    restoreStrip(figure) {
+        this.stripRestore = { figure, ratio:this.ratio };
+        const image = figure.querySelector('img');
+        if (image?.complete && image.naturalWidth > 0) this.finishStripRestore(figure, true);
+        else {
+            this.alignStrip(figure, 0);
+            if (!figure.classList.contains('loading')) {
+                this.observer.unobserve(figure);
+                this.stripPage(figure, this.draw);
+            }
+        }
+    }
+
+    alignStrip(figure, ratio) {
+        const frame = figure.getBoundingClientRect();
+        surface.scrollTop += frame.top - surface.getBoundingClientRect().top + frame.height * ratio;
+        this.lastStripOffset = surface.scrollTop;
+    }
+
+    finishStripRestore(figure, loaded) {
+        if (this.stripRestore?.figure !== figure) return;
+        const ratio = loaded ? this.stripRestore.ratio : 0;
+        this.alignStrip(figure, ratio);
+        this.ratio = ratio;
+        this.stripRestore = null;
+        if (!this.busy) this.persist();
     }
 
     async stripPage(figure, renderId) {
+        if (figure.classList.contains('loading')) return;
         const index = Number(figure.dataset.page);
         figure.classList.add('loading');
         const error = () => {
@@ -408,6 +445,7 @@ export class Reader {
             message.className = 'page-error';
             figure.replaceChildren(message);
             figure.classList.remove('loading');
+            this.finishStripRestore(figure, false);
         };
         try {
             const source = await this.image(index);
@@ -418,6 +456,7 @@ export class Reader {
             image.addEventListener('load', () => {
                 figure.classList.remove('loading');
                 figure.style.removeProperty('min-height');
+                this.finishStripRestore(figure, true);
             }, { once:true });
             image.src = source;
             figure.replaceChildren(image);
@@ -457,8 +496,9 @@ export class Reader {
         if (this.engine && !this.isNovel && previous.comic !== next.comic) {
             this.observer?.disconnect();
             this.observer = null;
+            this.stripRestore = null;
             this.resetImages();
-            return this.show(position.index);
+            return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
     }
 

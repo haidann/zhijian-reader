@@ -212,21 +212,21 @@ async function checkMobi(source) {
     if (palm.getUint32(4) > 48 * 1024 * 1024) throw new Error('MOBI 解压后正文过大，请分卷导入。');
 }
 
-function inspectToc(items, book, level = 0) {
+function inspectToc(items, book, mobi, level = 0) {
     if (level > 12) return [];
     const records = [];
     for (const item of items || []) {
         if (item.href && item.label) {
             try {
-                const resolved = book.resolveHref(item.href);
-                if (Number.isInteger(resolved?.index) && resolved.index >= 0) {
-                    records.push({ ...resolved, label:String(item.label), level });
+                const index = mobi ? book.splitTOCHref(item.href)[0] : book.resolveHref(item.href)?.index;
+                if (Number.isInteger(index) && index >= 0) {
+                    records.push({ index, href:item.href, label:String(item.label), level });
                 }
             } catch {
                 // The body can still be read when an individual TOC link is broken.
             }
         }
-        records.push(...inspectToc(item.subitems, book, level + 1));
+        records.push(...inspectToc(item.subitems, book, mobi, level + 1));
     }
     return records;
 }
@@ -234,16 +234,19 @@ function inspectToc(items, book, level = 0) {
 export async function openNovel(item, getFile, encoding) {
     const source = await getFile();
     if (item.format === 'txt') return openTxt(source, encoding);
-    if (item.format === 'mobi' || item.format === 'azw3') await checkMobi(source);
+    const mobi = item.format === 'mobi' || item.format === 'azw3';
+    if (mobi) await checkMobi(source);
     const { makeBook } = await import('./vendor/foliate/view.js');
     const book = await makeBook(source);
     const sections = book.sections || [];
     const rawDocuments = new Map();
     try {
-        const toc = [];
-        for (const entry of inspectToc(book.toc, book)) {
-            toc.push({ ...entry, index:entry.index });
+        if (mobi) {
+            const { openMobiComic } = await import('./mobi-comic.js');
+            const comic = await openMobiComic(book, PAGE_LIMIT, IMAGE_LIMIT);
+            if (comic) return comic;
         }
+        const toc = inspectToc(book.toc, book, mobi);
         return {
             title: typeof book.metadata?.title === 'string' ? book.metadata.title : undefined,
             sections, toc,
@@ -260,9 +263,14 @@ export async function openNovel(item, getFile, encoding) {
                 const { raw, type } = rawDocuments.get(index);
                 const fragment = safeContent(raw, type);
                 let anchorId;
-                if (target?.anchor) {
-                    const source = new DOMParser().parseFromString(raw, 'text/html');
-                    anchorId = target.anchor(source)?.id;
+                if (target?.href) {
+                    try {
+                        const resolved = await book.resolveHref(target.href);
+                        const source = new DOMParser().parseFromString(raw, 'text/html');
+                        anchorId = resolved?.anchor?.(source)?.id;
+                    } catch {
+                        // The chapter is still readable when a single link cannot be resolved.
+                    }
                 }
                 return { fragment, anchorId };
             },

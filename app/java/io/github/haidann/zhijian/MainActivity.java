@@ -155,6 +155,8 @@ public final class MainActivity extends Activity {
                                 + JSONObject.quote(problem) + "])", null);
                         Toast.makeText(this, problem, Toast.LENGTH_LONG).show();
                     }
+                } else if (result != null && result.optBoolean("pendingArchive")) {
+                    library.finishArchive(result.optString("id"), false);
                 }
                 openPendingFile();
             });
@@ -315,6 +317,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         imports.shutdown();
+        library.close();
         if (web != null) {
             surface.removeView(web);
             web.destroy();
@@ -324,6 +327,10 @@ public final class MainActivity extends Activity {
 
     final class Bridge {
         @JavascriptInterface public String books() { return library.list(); }
+        @JavascriptInterface public String finishArchive(String id, boolean accepted) {
+            JSONObject book = library.finishArchive(id, accepted);
+            return book == null ? null : book.toString();
+        }
         @JavascriptInterface public boolean deleteBook(String id) { return library.remove(id); }
         @JavascriptInterface public void selectFiles() { runOnUiThread(() -> choose(false)); }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> choose(true)); }

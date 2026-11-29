@@ -1,4 +1,4 @@
-import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText } from './formats.js';
+import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText, openComic } from './formats.js';
 import { Reader, convert } from './reader.js';
 import { appearance, defaultColor, validColor } from './appearance.js';
 
@@ -6,7 +6,7 @@ const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
 const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
-    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'ltr' };
+    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
@@ -16,7 +16,10 @@ function getStored(key, fallback) {
     catch { return fallback; }
 }
 
-let prefs = { ...standard, ...getStored(PREFS, {}) };
+const savedPrefs = getStored(PREFS, {});
+let prefs = { ...standard, ...savedPrefs, comicDirectionVersion:1 };
+// Earlier versions saved their left-to-right default alongside unrelated settings.
+if (!savedPrefs.comicDirectionVersion && prefs.comic === 'ltr') prefs.comic = 'auto';
 const locations = getStored(LOCATIONS, {});
 let localItems = [];
 let category = 'all';
@@ -24,6 +27,7 @@ let active = null;
 let toastTimer;
 let saveTimer;
 let pendingRemoval;
+let externalOpen = 0;
 
 function saveLocations() {
     clearTimeout(saveTimer);
@@ -32,9 +36,10 @@ function saveLocations() {
 window.addEventListener('pagehide', saveLocations);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocations(); });
 
-const reader = new Reader((book, position) => {
+const reader = new Reader((book, position, novel) => {
     const record = locations[book.id] ??= {};
     record.position = position;
+    record.novel = novel;
     record.lastRead = Date.now();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveLocations, 150);
@@ -63,10 +68,12 @@ function sizeLabel(bytes) {
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+const isShelfNovel = item => locations[item.id]?.novel ?? NOVELS.has(item.format);
+
 function visibleItems(items) {
     const term = element('search').value.trim().toLocaleLowerCase();
     return items.filter(item => {
-        const content = NOVELS.has(item.format) ? 'novel' : 'comic';
+        const content = isShelfNovel(item) ? 'novel' : 'comic';
         return (category === 'all' || category === content) && bookTitle(item).toLocaleLowerCase().includes(term);
     }).sort((a,b) => (locations[b.id]?.lastRead || b.added) - (locations[a.id]?.lastRead || a.added));
 }
@@ -84,14 +91,14 @@ function displayShelf() {
         open.className = 'book-row';
         const title = bookTitle(item);
         const cover = nodeWithText('span', labelFormat(item));
-        cover.className = 'book-cover' + (NOVELS.has(item.format) ? '' : ' comic');
+        cover.className = 'book-cover' + (isShelfNovel(item) ? '' : ' comic');
         cover.setAttribute('aria-hidden', 'true');
         const text = document.createElement('span');
         text.className = 'book-copy';
         const position = locations[item.id]?.position;
         text.append(nodeWithText('strong', title), nodeWithText('small', [
             labelFormat(item), sizeLabel(item.size),
-            position && (NOVELS.has(item.format) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
+            position && (isShelfNovel(item) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
         ].filter(Boolean).join(' · ')));
         open.append(cover, text);
         open.addEventListener('click', () => openBook(item));
@@ -162,7 +169,7 @@ function applySettings() {
     root.style.setProperty('--reading-size', prefs.font + 'px');
     root.style.setProperty('--leading', prefs.leading);
     applyAppearance();
-    const isNovel = active && NOVELS.has(active.format);
+    const isNovel = active && reader.isNovel;
     for (const group of document.querySelectorAll('#settings fieldset[data-for]')) {
         group.hidden = !active ? group.dataset.for === 'comic' || group.id === 'encoding-setting'
             : group.dataset.for !== (isNovel ? 'novel' : 'comic');
@@ -255,11 +262,35 @@ window.paperImportStarted = () => {
     status.hidden = false;
 };
 
-window.paperImportFinished = (imported, problems) => {
+async function confirmImport(book) {
+    if (!book.pendingArchive) return book;
+    try {
+        const archive = await openComic(book, () => getSource(book));
+        await archive.dispose?.();
+    } catch (error) {
+        bridge.finishArchive(book.id, false);
+        throw new Error(/[\u3400-\u9fff]/u.test(error?.message ?? '') ? error.message
+            : '无法读取 ' + book.name + ' 中的漫画图片。');
+    }
+    const saved = bridge.finishArchive(book.id, true);
+    if (!saved) throw new Error('无法保存 ' + book.name + '。');
+    return JSON.parse(saved);
+}
+
+window.paperImportFinished = async (imported, problems) => {
+    let count = 0;
+    for (const book of imported) {
+        try {
+            await confirmImport(book);
+            count++;
+        } catch (error) {
+            problems.push(error.message);
+        }
+    }
     refreshLocalLibrary();
     displayShelf();
     const status = element('import-status');
-    status.textContent = imported.length ? '已导入 ' + imported.length + ' 项。' : '';
+    status.textContent = count ? '已导入 ' + count + ' 项。' : '';
     if (problems.length) status.textContent += problems[0] + (problems.length > 1 ? ' 等 ' + problems.length + ' 项。' : '');
     status.hidden = !status.textContent;
 };
@@ -269,8 +300,19 @@ window.paperLibraryResumed = () => {
     displayShelf();
 };
 
-window.paperExternalOpen = book => {
+window.paperExternalOpen = async book => {
     if (!book?.id) return;
+    const request = ++externalOpen;
+    try {
+        book = await confirmImport(book);
+    } catch (error) {
+        if (request === externalOpen) {
+            await window.paperImportFinished([], [error.message]);
+            if (active) toast(error.message);
+        }
+        return;
+    }
+    if (request !== externalOpen) return;
     saveLocations();
     document.querySelector('dialog[open]')?.close();
     window.paperLibraryResumed();

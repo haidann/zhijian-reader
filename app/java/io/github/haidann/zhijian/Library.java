@@ -20,27 +20,51 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 final class Library {
     private static final Object PUBLISH_LOCK = new Object();
+    private static boolean cleanedStaging;
     private static final long MAX_BYTES = 350L * 1024 * 1024;
     private static final int MAX_IMAGES = 4000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private static final Set<String> BOOKS = new HashSet<>(Arrays.asList("mobi", "azw3", "epub", "txt", "cbz",
             "zip", "cbr", "rar", "cb7", "7z", "pdf"));
     private static final Set<String> IMAGES = new HashSet<>(Arrays.asList("jpeg", "jpg", "png", "webp", "gif", "avif"));
+    private static final Set<String> ARCHIVES = new HashSet<>(Arrays.asList("cbz", "zip", "cbr", "rar", "cb7", "7z"));
     private final ContentResolver resolver;
     private final File root;
+    private final Map<String, PendingArchive> pendingArchives = new HashMap<>();
+    private boolean closed;
+
+    private static final class PendingArchive {
+        final JSONObject book;
+        final boolean reuse;
+
+        PendingArchive(JSONObject book, boolean reuse) {
+            this.book = book;
+            this.reuse = reuse;
+        }
+    }
 
     Library(Context context) {
         root = new File(context.getFilesDir(), "books");
         root.mkdirs();
         resolver = context.getContentResolver();
+        synchronized (PUBLISH_LOCK) {
+            if (!cleanedStaging) {
+                File[] abandoned = root.listFiles(file -> file.getName().startsWith(".")
+                        && ID.matcher(file.getName().substring(1)).matches());
+                if (abandoned != null) for (File file : abandoned) removeTree(file);
+                cleanedStaging = true;
+            }
+        }
     }
 
     static String extension(String name) {
@@ -85,22 +109,69 @@ final class Library {
             if (!format.isEmpty()) name += "." + format;
         }
         if (!BOOKS.contains(format)) throw new IOException("暂不支持此格式，或文件名缺少扩展名");
+        // A repeat open must succeed even when there is no space for another copy.
+        if (reuse) {
+            JSONObject existing = matchingBook(name, format, uri);
+            if (existing != null) return existing;
+        }
         String id = UUID.randomUUID().toString();
         File staging = newStaging(id);
+        boolean pending = false;
         try {
             File content = new File(staging, "content");
             long size = copy(uri, content, MAX_BYTES);
             JSONObject book = metadata(id, name, format, size);
             synchronized (PUBLISH_LOCK) {
+                if (closed) throw new IOException("导入已中断");
                 if (reuse) {
-                    JSONObject existing = matchingBook(book, content);
+                    JSONObject existing = matchingBook(name, format, size, () -> new FileInputStream(content));
                     if (existing != null) return existing;
+                }
+                if (ARCHIVES.contains(format)) {
+                    // The reader validates the same archive index it uses to open the comic.
+                    book.put("pendingArchive", true);
+                    pendingArchives.put(id, new PendingArchive(book, reuse));
+                    pending = true;
+                    return book;
                 }
                 publish(staging, book);
             }
             return book;
         } finally {
-            removeTree(staging);
+            if (!pending) removeTree(staging);
+        }
+    }
+
+    JSONObject finishArchive(String id, boolean accepted) {
+        synchronized (PUBLISH_LOCK) {
+            PendingArchive pending = pendingArchives.remove(id);
+            if (pending == null) return null;
+            File staging = new File(root, "." + id);
+            try {
+                if (!accepted || closed) return null;
+                JSONObject book = pending.book;
+                if (pending.reuse) {
+                    File content = new File(staging, "content");
+                    JSONObject existing = matchingBook(book.getString("name"), book.getString("format"),
+                            book.getLong("size"), () -> new FileInputStream(content));
+                    if (existing != null) return existing;
+                }
+                book.remove("pendingArchive");
+                publish(staging, book);
+                return book;
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                removeTree(staging);
+            }
+        }
+    }
+
+    void close() {
+        synchronized (PUBLISH_LOCK) {
+            closed = true;
+            for (String id : pendingArchives.keySet()) removeTree(new File(root, "." + id));
+            pendingArchives.clear();
         }
     }
 
@@ -129,17 +200,27 @@ final class Library {
         }
     }
 
-    private JSONObject matchingBook(JSONObject book, File staged) throws JSONException {
+    @FunctionalInterface
+    private interface FileStream { InputStream open() throws IOException; }
+
+    private JSONObject matchingBook(String name, String format, Uri uri) throws JSONException {
+        long size = -1;
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) size = cursor.getLong(0);
+        } catch (RuntimeException ignored) {
+            // Some providers expose a stream but do not expose its size.
+        }
+        return matchingBook(name, format, size, () -> resolver.openInputStream(uri));
+    }
+
+    private JSONObject matchingBook(String name, String format, long size, FileStream source) throws JSONException {
         JSONArray items = new JSONArray(list());
-        long size = book.getLong("size");
-        String name = book.getString("name");
-        String format = book.getString("format");
         for (int index = 0; index < items.length(); index++) {
             JSONObject item = items.getJSONObject(index);
-            if (size != item.optLong("size") || !name.equals(item.optString("name"))
+            if ((size >= 0 && size != item.optLong("size")) || !name.equals(item.optString("name"))
                     || !format.equals(item.optString("format"))) continue;
             try {
-                if (sameFile(staged, file(item.getString("id"), "content"), size)) return item;
+                if (sameFile(source, file(item.getString("id"), "content"))) return item;
             } catch (IOException ignored) {
                 // A book removed or damaged while importing is not a match.
             }
@@ -147,10 +228,12 @@ final class Library {
         return null;
     }
 
-    private static boolean sameFile(File left, File right, long size) throws IOException {
-        if (right.length() != size) return false;
-        try (DataInputStream a = new DataInputStream(new FileInputStream(left));
+    private static boolean sameFile(FileStream left, File right) throws IOException {
+        long size = right.length();
+        try (InputStream source = left.open();
                 DataInputStream b = new DataInputStream(new FileInputStream(right))) {
+            if (source == null) return false;
+            DataInputStream a = new DataInputStream(source);
             byte[] first = new byte[65536];
             byte[] second = new byte[65536];
             for (long remaining = size; remaining > 0; remaining -= first.length) {
@@ -159,7 +242,7 @@ final class Library {
                 b.readFully(second, 0, count);
                 if (!Arrays.equals(first, second)) return false;
             }
-            return true;
+            return a.read() == -1;
         }
     }
 
@@ -264,6 +347,12 @@ final class Library {
             throw new IOException("Unknown book resource");
         }
         File file = new File(new File(root, id), name);
+        if ("content".equals(name) && !file.isFile()) {
+            synchronized (PUBLISH_LOCK) {
+                file = pendingArchives.containsKey(id) ? new File(new File(root, "." + id), name)
+                        : new File(new File(root, id), name);
+            }
+        }
         if (!file.isFile()) throw new IOException("Book resource is missing");
         return file;
     }

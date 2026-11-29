@@ -1,7 +1,7 @@
 """Generate offline reader smoke-test books and valid stored RAR4/RAR5 archives."""
 
 from pathlib import Path
-from struct import pack
+from struct import pack, pack_into
 import subprocess
 import sys
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -12,10 +12,9 @@ output = Path(sys.argv[1]).resolve()
 output.mkdir(parents=True, exist_ok=True)
 
 
-def png(width, rgb):
+def png(width, rgb, height=95):
     def chunk(name, data):
         return pack(">I", len(data)) + name + data + pack(">I", crc32(name + data))
-    height = 95
     pixels = (b"\0" + bytes(rgb) * width) * height
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", compress(pixels)) + chunk(b"IEND", b""))
@@ -60,6 +59,93 @@ def rar5(files):
 
 
 files = {"10.png":png(82, (205, 117, 69)), "2.png":png(75, (168, 82, 53)), "1.png":png(62, (58, 105, 83))}
+
+
+def mobi(title, version, text, resources, indexes=(), pointers=None):
+    records = [text[offset:offset + 4096] for offset in range(0, len(text), 4096)]
+    encoded = title.encode("utf-8")
+    tags = {122:b"true", 123:b"comic", 527:b"rtl"} if version == 8 else {}
+    entries = b"".join(pack(">II", key, 8 + len(value)) + value for key, value in tags.items())
+    exth = b"EXTH" + pack(">II", 12 + len(entries), len(tags)) + entries if entries else b""
+    header = bytearray(264)
+    pack_into(">HHIHHHH", header, 0, 1, 0, len(text), len(records), 4096, 0, 0)
+    pack_into(">4sIIIII", header, 16, b"MOBI", 248, 2, 65001, 100001, version)
+    pack_into(">II", header, 84, len(header) + len(exth), len(encoded))
+    pack_into(">I", header, 108, 1 + len(records))
+    pack_into(">I", header, 128, 64 if tags else 0)
+    pack_into(">I", header, 244, 0xffffffff)
+    if pointers:
+        pack_into(">II", header, 192, 1 + len(records) + len(resources) + pointers["fdst"], 1)
+        pack_into(">II", header, 248, 1 + len(records) + len(resources) + pointers["frag"],
+                  1 + len(records) + len(resources) + pointers["skel"])
+        pack_into(">I", header, 260, 0xffffffff)
+    all_records = [header + exth + encoded, *records, *resources, *indexes]
+    pdb = bytearray(80 + 8 * len(all_records))
+    pdb[:len(encoded)] = encoded
+    pdb[60:68] = b"BOOKMOBI"
+    pack_into(">H", pdb, 76, len(all_records))
+    offset = len(pdb)
+    for index, record in enumerate(all_records):
+        pack_into(">II", pdb, 78 + 8 * index, offset, index)
+        offset += len(record)
+    return bytes(pdb) + b"".join(all_records)
+
+
+def index_number(number):
+    groups = [128 | (number & 127)]
+    while number >= 128:
+        number >>= 7
+        groups.append(number & 127)
+    return bytes(reversed(groups))
+
+
+def kf8_index(tags, rows):
+    tagx = b"TAGX" + pack(">II", 16 + 4 * len(tags), 1)
+    tagx += b"".join(bytes((tag, count, 1 << index, 0)) for index, (tag, count) in enumerate(tags))
+    tagx += b"\x00\x00\x00\x01"
+    header = bytearray(192)
+    pack_into(">4sI", header, 0, b"INDX", len(header))
+    pack_into(">II", header, 24, 1, 65001)
+    data = bytearray(header)
+    offsets = []
+    for name, values in rows:
+        offsets.append(len(data))
+        data += bytes([len(name)]) + name.encode("ascii") + bytes([(1 << len(tags)) - 1])
+        data += b"".join(index_number(value) for value in values)
+    pack_into(">II", data, 20, len(data), len(rows))
+    data += b"IDXT" + b"".join(pack(">H", value) for value in offsets)
+    return [header + tagx, data]
+
+
+resources = [files["1.png"], files["2.png"], files["10.png"], png(20, (0, 0, 0))]
+legacy = b'<img recindex="00002"><mbp:pagebreak/><img recindex="00001"><mbp:pagebreak/><img recindex="00003">'
+(output / "comic-mobi6.mobi").write_bytes(mobi("Traditional MOBI comic", 6, legacy, resources))
+modern = [
+    '<img src="kindle:embed:0002?mime=image/png" />',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="kindle:embed:0001?mime=image/png" /></svg>',
+    '<div style="background-image: url(kindle:embed:0003?mime=image/png)"></div>',
+]
+head = b'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+skeleton = head + b"</body></html>"
+text = bytearray()
+skels, frags = [], []
+for index, tag in enumerate(modern):
+    fragment = tag.encode("utf-8")
+    skels.append((str(index), [1, len(text), len(skeleton)]))
+    frags.append((str(len(text) + len(head)), [0, index, 0, len(fragment)]))
+    text += skeleton + fragment
+indexes = (kf8_index([(1, 1), (6, 2)], skels)
+           + kf8_index([(2, 1), (4, 1), (6, 2)], frags)
+           + [b"FDST" + pack(">IIII", 12, 1, 0, len(text))])
+(output / "comic-kf8.azw3").write_bytes(
+    mobi("Fixed layout KF8 comic", 8, text, resources, indexes, {"skel":0, "frag":2, "fdst":4}))
+
+with ZipFile(output / "strip-resume.cbz", "w") as archive:
+    archive.writestr("1.png", png(360, (30, 150, 80), height=12000))
+    archive.writestr("2.png", files["2.png"])
+with ZipFile(output / "plain-files.zip", "w") as archive:
+    archive.writestr("note.txt", "No comic pages in this archive.")
+
 images = output / "images"
 images.mkdir(exist_ok=True)
 for name, content in files.items():

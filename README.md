@@ -1,6 +1,6 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.1](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.1)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.2](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.2)
 
 ## 试读
 
@@ -11,7 +11,7 @@
 | 类型 | 首版支持 |
 | --- | --- |
 | 小说 | 无 DRM 的 MOBI、KF8／AZW3、EPUB 2／3 和 TXT。TXT 自动读取 UTF-8、带 BOM 的 UTF-16 和常见 GBK／GB18030，也可手动选择 Big5。 |
-| 漫画 | 图片目录、CBZ／ZIP、CBR／RAR、CB7／7Z。支持左右翻页、条漫滚动、图片缩放和跳页。 |
+| 漫画 | 图片目录、CBZ／ZIP、CBR／RAR、CB7／7Z，以及含内嵌图片的无 DRM MOBI／KF8。支持左右翻页、条漫滚动、图片缩放和跳页。可按书中的翻页方向阅读。 |
 | PDF | 固定版面按页显示，复用漫画的页面导航和缩放。 |
 
 小说支持目录、书签、字号、行距、日间／纸色／夜间主题。书架按最近阅读时间排序并自动记录进度。早期版本将小说正文放在统一阅读主题中，保留常见的插图、标题、强调和注音，复杂 EPUB 原始样式可能简化。加密书籍、分卷压缩包、FB2 和 DjVu 等待后续评估。测试版单项导入上限 350 MB，RAR／7Z 打开上限 150 MB，MOBI／AZW3 文件上限 125 MB，TXT 上限 32 MB。
