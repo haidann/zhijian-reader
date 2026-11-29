@@ -1,16 +1,9 @@
 :root {
     color-scheme: light;
-    --paper:#f7f2e7; --card:#fffaf0; --text:#242c24; --muted:#5a6559;
-    --line:#ded7c7; --green:#2f4d41; --green-ink:#fffaf0; --accent:#9d4330;
-    --highlight:#e8e9db; --reading-size:21px; --leading:1.8;
+    --reading-size:21px; --leading:1.8;
     font-family:system-ui,"Noto Sans CJK SC",sans-serif;
     background:var(--paper); color:var(--text);
     -webkit-tap-highlight-color:transparent;
-}
-:root[data-theme="day"] { --paper:#faf9f5; --card:#fff; --line:#dedfd6; --highlight:#e9ede6; }
-:root[data-theme="night"] {
-    color-scheme:dark; --paper:#1c211e; --card:#252c26; --text:#f2ebd9; --muted:#b1bcaa;
-    --line:#414b41; --green:#afc8aa; --green-ink:#1a271e; --accent:#f2a28a; --highlight:#334438;
 }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }

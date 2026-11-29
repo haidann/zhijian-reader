@@ -33,8 +33,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
@@ -42,6 +46,8 @@ public final class MainActivity extends Activity {
     private static final int FILES = 11;
     private static final int FOLDER = 12;
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
+    private final ExecutorService online = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(4));
     private WebView web;
     private FrameLayout surface;
     private Library library;
@@ -242,6 +248,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         imports.shutdown();
+        online.shutdownNow();
         if (web != null) {
             surface.removeView(web);
             web.destroy();
@@ -256,10 +263,42 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> choose(true)); }
 
         @JavascriptInterface
-        public void applyTheme(String theme) {
+        public void fetchWenku(int request, String action, String value) {
+            if (action == null || value == null || action.length() > 12 || value.length() > 180) {
+                wenkuReply(request, false, "在线书库请求无效。");
+                return;
+            }
+            try {
+                online.execute(() -> {
+                    try {
+                        wenkuReply(request, true, WenkuSource.load(action, value));
+                    } catch (WenkuSource.SourceError error) {
+                        wenkuReply(request, false, error.getMessage());
+                    } catch (IOException error) {
+                        wenkuReply(request, false, "无法连接文库8。请检查网络后重试。");
+                    }
+                });
+            } catch (RejectedExecutionException error) {
+                wenkuReply(request, false, "在线书库正在处理其他请求，请稍后重试。");
+            }
+        }
+
+        @JavascriptInterface
+        public void openWenkuSite(String bookId) {
             runOnUiThread(() -> {
-                boolean dark = "night".equals(theme);
-                int background = dark ? 0xFF1C211E : "day".equals(theme) ? 0xFFFAF9F5 : 0xFFF7F2E7;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(WenkuSource.website(bookId == null ? "" : bookId))));
+                } catch (RuntimeException error) {
+                    Toast.makeText(MainActivity.this, "手机上没有可打开网页的应用", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void applyTheme(String backgroundHex, boolean dark) {
+            if (backgroundHex == null || !backgroundHex.matches("#[0-9a-fA-F]{6}")) return;
+            int background = Color.parseColor(backgroundHex);
+            runOnUiThread(() -> {
                 surface.setBackgroundColor(background);
                 getWindow().setStatusBarColor(background);
                 getWindow().setNavigationBarColor(background);
@@ -267,5 +306,12 @@ public final class MainActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
             });
         }
+    }
+
+    private void wenkuReply(int request, boolean ok, String text) {
+        runOnUiThread(() -> {
+            if (web == null) return;
+            web.evaluateJavascript("window.paperWenkuReply?.(" + request + "," + ok + "," + JSONObject.quote(text) + ")", null);
+        });
     }
 }

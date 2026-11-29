@@ -40,10 +40,13 @@ export class Reader {
         return this.toc?.findLast(item => item.index <= this.index)?.label ?? '第 ' + (this.index + 1) + ' 节';
     }
 
-    notify(message = '') {
+    notify(message = '', retry) {
         const node = byId('reader-message');
-        node.hidden = !message;
+        byId('reader-feedback').hidden = !message;
         node.textContent = message;
+        const button = byId('reader-retry');
+        button.hidden = !retry;
+        button.onclick = retry ?? null;
     }
 
     async open(item, getFile, prefs, position = {}) {
@@ -71,13 +74,14 @@ export class Reader {
             if (engine.title) byId('reader-title').textContent = convert(engine.title, prefs.script);
             await this.show(position.index ?? 0, position.ratio ?? 0);
         } catch (error) {
-            if (this.session === session) this.failure(error, '无法打开这本书。请检查文件格式、密码或完整性。');
+            if (this.session === session) this.failure(error, '无法打开这本书。请检查文件格式、密码或完整性。',
+                item.format === 'online' ? () => this.open(item, getFile, this.prefs, position) : undefined);
         }
     }
 
-    failure(error, fallback) {
+    failure(error, fallback, retry) {
         console.warn(error);
-        this.notify(/[\u3400-\u9fff]/u.test(error?.message ?? '') ? error.message : fallback);
+        this.notify(/[\u3400-\u9fff]/u.test(error?.message ?? '') ? error.message : fallback, retry);
         this.refresh();
     }
 
@@ -260,6 +264,7 @@ export class Reader {
 
     async show(index, ratio = 0, target = null) {
         if (!this.count) return;
+        const previous = this.position();
         this.index = clamp(Math.floor(Number(index) || 0), 0, this.count - 1);
         this.ratio = clamp(Number(ratio) || 0, 0, 1);
         if (this.isStrip && this.observer) {
@@ -268,18 +273,28 @@ export class Reader {
             return;
         }
         const renderId = ++this.draw;
+        let failedOnline = false;
         this.busy = true;
-        this.notify();
+        this.notify(this.item.format === 'online' ? '正在读取章节…' : '');
         try {
             if (this.isNovel) await this.drawNovel(renderId, this.index, this.ratio, target);
             else if (this.isStrip) this.drawStrip(renderId);
             else await this.drawPage(renderId, this.index);
+            if (this.draw === renderId) this.notify();
         } catch (error) {
-            if (this.draw === renderId) this.failure(error, '这一页读取失败，可以尝试跳到下一页。');
+            if (this.draw === renderId) {
+                failedOnline = this.item.format === 'online';
+                if (failedOnline) {
+                    this.index = previous.index;
+                    this.ratio = previous.ratio;
+                }
+                this.failure(error, '这一页读取失败，可以尝试跳到下一页。',
+                    failedOnline ? () => this.show(index, ratio, target) : undefined);
+            }
         } finally {
             if (this.draw === renderId) {
                 this.busy = false;
-                this.persist();
+                if (!failedOnline) this.persist();
             }
         }
     }

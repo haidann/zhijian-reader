@@ -1,12 +1,16 @@
 import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText } from './formats.js';
 import { Reader, convert } from './reader.js';
+import { appearance, defaultColor, validColor } from './appearance.js';
+import { connectOnline } from './online-view.js';
 
 const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
 const preview = new Map();
-const standard = { theme:'paper', layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'ltr' };
+const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
+    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'ltr' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
+const ONLINE_SHELF = 'paper.onlineShelf';
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
 
 function getStored(key, fallback) {
@@ -16,7 +20,11 @@ function getStored(key, fallback) {
 
 let prefs = { ...standard, ...getStored(PREFS, {}) };
 const locations = getStored(LOCATIONS, {});
-let items = [];
+const storedOnline = getStored(ONLINE_SHELF, []);
+const onlineShelf = new Map((Array.isArray(storedOnline) ? storedOnline : [])
+    .filter(book => book && /^wenku8-[1-9]\d{0,8}$/.test(book.id)).map(book => [book.id, book]));
+let localItems = [];
+let homePanel = 'shelf';
 let category = 'all';
 let active = null;
 let toastTimer;
@@ -46,14 +54,17 @@ function toast(text) {
     toastTimer = setTimeout(() => { node.hidden = true; }, 3400);
 }
 
-function libraryData() {
+function refreshLocalLibrary() {
     if (bridge) {
-        try { items = JSON.parse(bridge.books()); }
-        catch { items = []; }
+        try { localItems = JSON.parse(bridge.books()); }
+        catch { localItems = []; }
     } else {
-        items = [...preview.values()].map(value => value.item);
+        localItems = [...preview.values()].map(value => value.item);
     }
-    return items;
+}
+
+function storeOnlineShelf() {
+    localStorage.setItem(ONLINE_SHELF, JSON.stringify([...onlineShelf.values()]));
 }
 
 function sizeLabel(bytes) {
@@ -62,7 +73,7 @@ function sizeLabel(bytes) {
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function visibleItems() {
+function visibleItems(items) {
     const term = element('search').value.trim().toLocaleLowerCase();
     return items.filter(item => {
         const content = NOVELS.has(item.format) ? 'novel' : 'comic';
@@ -71,9 +82,9 @@ function visibleItems() {
 }
 
 function displayShelf() {
-    libraryData();
+    const items = [...localItems, ...onlineShelf.values()];
     element('shelf-count').textContent = items.length + ' 本藏书';
-    const books = visibleItems();
+    const books = visibleItems(items);
     const list = element('books');
     list.replaceChildren();
     for (const item of books) {
@@ -89,7 +100,7 @@ function displayShelf() {
         text.className = 'book-copy';
         const position = locations[item.id]?.position;
         text.append(nodeWithText('strong', title), nodeWithText('small', [
-            labelFormat(item), sizeLabel(item.size),
+            labelFormat(item), item.format === 'online' ? item.author : sizeLabel(item.size),
             position && (NOVELS.has(item.format) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
         ].filter(Boolean).join(' · ')));
         open.append(cover, text);
@@ -101,6 +112,8 @@ function displayShelf() {
         more.addEventListener('click', () => {
             pendingRemoval = item;
             element('remove-name').textContent = '《' + title + '》';
+            element('remove-tip').textContent = item.format === 'online'
+                ? '将从纸间书架移除这本在线书及其阅读记录。' : '手机中的原文件会保留。';
             element('remove-book').returnValue = '';
             element('remove-book').showModal();
         });
@@ -121,11 +134,13 @@ async function getSource(item) {
     return new File([await response.blob()], item.name);
 }
 
-function openBook(item) {
+function openBook(item, chapterIndex) {
     active = item;
     element('library').hidden = true;
     element('reader').hidden = false;
-    reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
+    applyAppearance();
+    const position = Number.isInteger(chapterIndex) ? { index:chapterIndex, ratio:0 } : locations[item.id]?.position;
+    reader.open(item, () => getSource(item), prefs, position);
 }
 
 function backToShelf() {
@@ -135,6 +150,7 @@ function backToShelf() {
     active = null;
     element('reader').hidden = true;
     element('library').hidden = false;
+    applyAppearance();
     displayShelf();
     return true;
 }
@@ -145,16 +161,25 @@ function back() {
         dialog.close();
         return true;
     }
-    return backToShelf();
+    if (backToShelf()) return true;
+    if (homePanel === 'online') {
+        if (!online.dismissDetail()) showHome('shelf');
+        return true;
+    }
+    return false;
 }
 window.paperBack = back;
 
+function applyAppearance() {
+    const { background, dark } = appearance(prefs, Boolean(active));
+    bridge?.applyTheme?.(background, dark);
+}
+
 function applySettings() {
     const root = document.documentElement;
-    root.dataset.theme = prefs.theme;
     root.style.setProperty('--reading-size', prefs.font + 'px');
     root.style.setProperty('--leading', prefs.leading);
-    bridge?.applyTheme(prefs.theme);
+    applyAppearance();
     const isNovel = active && NOVELS.has(active.format);
     for (const group of document.querySelectorAll('#settings fieldset[data-for]')) {
         group.hidden = !active ? group.dataset.for === 'comic' || group.id === 'encoding-setting'
@@ -164,11 +189,37 @@ function applySettings() {
     for (const choice of document.querySelectorAll('[data-setting]')) {
         choice.setAttribute('aria-pressed', String(prefs[choice.dataset.setting] === choice.dataset.value));
     }
+    const custom = element('custom-color');
+    custom.value = validColor(prefs.customColor) ? prefs.customColor : defaultColor;
+    custom.parentElement.toggleAttribute('data-selected', prefs.palette === 'custom');
     element('font-size').value = prefs.font;
     element('font-size').nextElementSibling.textContent = prefs.font;
     element('line-spacing').value = prefs.leading;
     element('line-spacing').nextElementSibling.textContent = prefs.leading.toFixed(1);
 }
+
+function showHome(panel) {
+    homePanel = panel;
+    element('local-library').hidden = panel !== 'shelf';
+    element('online-library').hidden = panel !== 'online';
+    element('home-panels').scrollTop = 0;
+    for (const button of document.querySelectorAll('[data-home]')) {
+        if (button.dataset.home === panel) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+    }
+}
+
+const online = connectOnline({
+    open:openBook,
+    has:id => onlineShelf.has(id),
+    save:item => {
+        if (onlineShelf.has(item.id)) return;
+        onlineShelf.set(item.id, item);
+        storeOnlineShelf();
+        displayShelf();
+        toast('已加入书架');
+    },
+});
 
 function updateSetting(key, value) {
     prefs = { ...prefs, [key]:value };
@@ -246,6 +297,7 @@ window.paperImportStarted = () => {
 };
 
 window.paperImportFinished = (imported, problems) => {
+    refreshLocalLibrary();
     displayShelf();
     const status = element('import-status');
     status.textContent = imported.length ? '已导入 ' + imported.length + ' 项。' : '';
@@ -260,7 +312,7 @@ element('browser-files').onchange = event => {
     const failures = [];
     for (const file of event.target.files) {
         const format = extension(file.name);
-        if (!NOVELS.has(format) && !COMICS.has(format)) {
+        if (format === 'online' || (!NOVELS.has(format) && !COMICS.has(format))) {
             failures.push('无法识别 ' + file.name);
             continue;
         }
@@ -275,9 +327,14 @@ element('remove-book').addEventListener('close', event => {
     const item = pendingRemoval;
     pendingRemoval = null;
     if (event.target.returnValue !== 'remove' || !item) return;
-    const removed = bridge ? bridge.deleteBook(item.id) : preview.delete(item.id);
+    const removed = item.format === 'online' ? onlineShelf.delete(item.id)
+        : bridge ? bridge.deleteBook(item.id) : preview.delete(item.id);
     if (!removed) return toast('移除失败');
     delete locations[item.id];
+    if (item.format === 'online') {
+        storeOnlineShelf();
+        online.updateSaved();
+    } else refreshLocalLibrary();
     saveLocations();
     displayShelf();
 });
@@ -287,6 +344,9 @@ for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = ()
     for (const item of document.querySelectorAll('[data-category]')) item.setAttribute('aria-pressed', String(item === tab));
     displayShelf();
 };
+for (const button of document.querySelectorAll('[data-home]')) {
+    button.onclick = () => showHome(button.dataset.home);
+}
 element('sample-book').onclick = () => openBook(SAMPLE);
 element('back').onclick = backToShelf;
 element('reader-settings').onclick = openSettings;
@@ -306,6 +366,11 @@ for (const button of document.querySelectorAll('[data-close]')) {
 for (const choice of document.querySelectorAll('[data-setting]')) {
     choice.onclick = () => updateSetting(choice.dataset.setting, choice.dataset.value);
 }
+element('custom-color').onchange = event => {
+    if (!validColor(event.target.value)) return;
+    prefs = { ...prefs, customColor:event.target.value };
+    updateSetting('palette', 'custom');
+};
 for (const [id, name] of [['font-size','font'],['line-spacing','leading']]) {
     const slider = element(id);
     slider.oninput = () => { slider.nextElementSibling.textContent = slider.value; };
@@ -321,4 +386,5 @@ document.addEventListener('keydown', event => {
 });
 
 applySettings();
+refreshLocalLibrary();
 displayShelf();
