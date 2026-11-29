@@ -36,16 +36,33 @@ try {
         '--min-api','26','--lib',$AndroidJar,'--output',$dex) + $bytecode)
     Run (Join-Path $BuildTools 'aapt2.exe') @('compile','--dir','app/res','-o',$resources)
     Run (Join-Path $BuildTools 'aapt2.exe') @('link','--manifest','app/AndroidManifest.xml','-I',$AndroidJar,
-        '-A','app/assets','-o',$base,$resources)
+        '-o',$base,$resources)
+    $assetRoot = (Resolve-Path -LiteralPath 'app/assets').Path
     $archive = [IO.Compression.ZipFile]::Open($base, [IO.Compression.ZipArchiveMode]::Update)
     try {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive, (Join-Path $dex 'classes.dex'), 'classes.dex',
             [IO.Compression.CompressionLevel]::NoCompression) | Out-Null
+        # AAPT2 -A on Windows can record backslashes in asset names, which AssetManager cannot resolve.
+        foreach ($asset in Get-ChildItem -LiteralPath $assetRoot -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath($assetRoot, $asset.FullName).Replace('\','/')
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $asset.FullName, "assets/$relative",
+                [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
     } finally {
         $archive.Dispose()
     }
     Run (Join-Path $BuildTools 'zipalign.exe') @('-f','-P','16','4',$base,$aligned)
+    $alignedZip = [IO.Compression.ZipFile]::OpenRead($aligned)
+    try {
+        if (!$alignedZip.GetEntry('assets/ui/index.html') -or
+            ($alignedZip.Entries | Where-Object { $_.FullName.Contains('\') })) {
+            throw 'APK entries must use forward slashes and include assets/ui/index.html'
+        }
+    } finally {
+        $alignedZip.Dispose()
+    }
 
     New-Item -ItemType Directory -Path (Split-Path -Parent $Output) -Force | Out-Null
     if ($SigningKey) {
