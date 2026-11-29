@@ -16,8 +16,7 @@
             <div class="wordmark"><span class="book-mark" aria-hidden="true"></span><h1>纸间</h1></div>
             <button class="quiet" id="library-settings" type="button">设置</button>
         </header>
-        <div class="home-panels" id="home-panels">
-        <section class="library-content" id="local-library" aria-labelledby="shelf-label">
+        <section class="library-content" aria-labelledby="shelf-label">
             <div class="shelf-heading">
                 <div><h2 id="shelf-label">我的书架</h2><p id="shelf-count">0 本藏书</p></div>
                 <button class="primary" id="import-files" type="button"><span aria-hidden="true">＋</span> 导入</button>
@@ -40,52 +39,6 @@
                 <button id="sample-book" class="secondary" type="button">试读 MOBI</button>
             </section>
         </section>
-        <section class="library-content online-library" id="online-library" aria-labelledby="online-label" hidden>
-            <div id="online-discover">
-                <div class="shelf-heading">
-                    <div><h2 id="online-label">在线书库</h2><p>轻小说文库 · 文库8</p></div>
-                    <button class="quiet" id="online-site" type="button">打开网站 ↗</button>
-                </div>
-                <form class="shelf-tools online-search" id="online-search" role="search">
-                    <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="online-query" maxlength="180" placeholder="书名或文库8书页链接" aria-label="搜索文库8"></label>
-                    <button class="primary" type="submit">搜索</button>
-                </form>
-                <div class="online-actions">
-                    <button class="secondary" id="online-recent" type="button">最近更新</button>
-                </div>
-                <div id="online-feedback" class="online-feedback" role="status" hidden>
-                    <p id="online-message"></p>
-                    <button class="quiet" id="online-retry" type="button" hidden>重试</button>
-                </div>
-                <ul class="shelf-list" id="online-results"></ul>
-            </div>
-            <div id="online-detail" hidden>
-                <div class="detail-toolbar">
-                    <button class="quiet" id="online-back" type="button">‹ 返回书库</button>
-                    <button class="quiet" id="online-original" type="button">原网页 ↗</button>
-                </div>
-                <div class="online-book-info">
-                    <h2 id="online-book-title"></h2>
-                    <p id="online-book-author" class="muted"></p>
-                    <p id="online-book-summary"></p>
-                    <div class="online-book-actions">
-                        <button class="primary" id="online-read" type="button" hidden>开始阅读</button>
-                        <button class="secondary" id="online-save" type="button" hidden>加入书架</button>
-                    </div>
-                </div>
-                <div id="online-detail-feedback" class="online-feedback" role="status" hidden>
-                    <p id="online-detail-message"></p>
-                    <button class="quiet" id="online-detail-retry" type="button" hidden>重试</button>
-                </div>
-                <h3 id="online-contents-label" hidden>目录</h3>
-                <ol id="online-chapters"></ol>
-            </div>
-        </section>
-        </div>
-        <nav class="home-navigation" aria-label="主导航">
-            <button type="button" data-home="shelf" aria-current="page"><span class="nav-dot" aria-hidden="true"></span>书架</button>
-            <button type="button" data-home="online"><span class="nav-dot" aria-hidden="true"></span>在线</button>
-        </nav>
     </main>
 
     <section id="reader" aria-label="阅读器" hidden>
@@ -97,10 +50,7 @@
         </header>
         <div class="reading-area">
             <div id="surface" tabindex="0" aria-label="书籍内容"></div>
-            <div class="reader-feedback" id="reader-feedback" hidden>
-                <p id="reader-message" role="status"></p>
-                <button class="secondary" id="reader-retry" type="button" hidden>重试</button>
-            </div>
+            <p id="reader-message" role="status" hidden></p>
         </div>
         <footer class="reader-footer" id="reader-controls">
             <div class="progress-line" aria-hidden="true"><span id="progress-line"></span></div>
@@ -151,7 +101,7 @@
             <button data-setting="comic" data-value="rtl" type="button">右到左</button>
             <button data-setting="comic" data-value="scroll" type="button">条漫</button>
         </div></fieldset>
-        <p class="settings-version" id="release-version">纸间 v0.2.0</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.1</p>
     </dialog>
 
     <dialog id="contents">
@@ -165,7 +115,7 @@
         <form method="dialog">
             <div class="dialog-heading"><h2>从书架移除</h2></div>
             <p id="remove-name"></p>
-            <p class="muted" id="remove-tip">手机中的原文件会保留。</p>
+            <p class="muted">手机中的原文件会保留。</p>
             <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" value="remove">移除</button></div>
         </form>
     </dialog>

@@ -32,25 +32,22 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + HOST + "/ui/index.html";
     private static final int FILES = 11;
     private static final int FOLDER = 12;
+    private static final String RESTORE_VIEW = "pendingView";
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
-    private final ExecutorService online = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(4));
     private WebView web;
     private FrameLayout surface;
     private Library library;
+    private boolean readerReady;
+    private Intent pendingView;
+    private Intent activeView;
 
     @Override
     public void onCreate(Bundle state) {
@@ -93,10 +90,75 @@ public final class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(surface);
         web.loadUrl(HOME);
+        acceptView(state == null ? getIntent() : state.getParcelable(RESTORE_VIEW));
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        acceptView(intent);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putParcelable(RESTORE_VIEW, pendingView == null ? activeView : pendingView);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (readerReady) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+    }
+
+    private void acceptView(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        Uri uri = intent.getData();
+        ClipData clip = intent.getClipData();
+        if (uri == null && clip != null && clip.getItemCount() > 0) uri = clip.getItemAt(0).getUri();
+        if (uri == null || !"content".equals(uri.getScheme())) {
+            Toast.makeText(this, "请选择手机上的漫画或小说文件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        pendingView = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.getType());
+        openPendingFile();
+    }
+
+    private void openPendingFile() {
+        if (!readerReady || activeView != null || pendingView == null || web == null) return;
+        Intent view = pendingView;
+        activeView = view;
+        pendingView = null;
+        web.evaluateJavascript("window.paperImportStarted?.()", null);
+        imports.execute(() -> {
+            JSONObject book = null;
+            String message = null;
+            try {
+                book = library.openFile(view.getData(), view.getType());
+            } catch (Exception error) {
+                message = fileError(error);
+            }
+            JSONObject result = book;
+            String problem = message;
+            runOnUiThread(() -> {
+                activeView = null;
+                if (web == null) return;
+                if (pendingView == null) {
+                    if (result != null) web.evaluateJavascript("window.paperExternalOpen?.(" + result + ")", null);
+                    else {
+                        web.evaluateJavascript("window.paperImportFinished?.([], ["
+                                + JSONObject.quote(problem) + "])", null);
+                        Toast.makeText(this, problem, Toast.LENGTH_LONG).show();
+                    }
+                }
+                openPendingFile();
+            });
+        });
     }
 
     private boolean trustedOrigin(Uri uri) {
@@ -219,9 +281,7 @@ public final class MainActivity extends Activity {
                 try {
                     imported.put(requestCode == FOLDER ? library.importFolder(uri) : library.importFile(uri));
                 } catch (Exception error) {
-                    String message = error.getLocalizedMessage();
-                    problems.put(error instanceof IOException && message != null
-                            && !message.contains("/") ? message : "无法导入所选文件或目录");
+                    problems.put(fileError(error));
                 }
             }
             runOnUiThread(() -> {
@@ -229,6 +289,13 @@ public final class MainActivity extends Activity {
                         + imported + "," + problems + ")", null);
             });
         });
+    }
+
+    private static String fileError(Exception error) {
+        if (error instanceof SecurityException) return "文件管理器未授予读取权限，请重新选择原文件。";
+        String message = error.getLocalizedMessage();
+        return error instanceof IOException && message != null && message.matches("(?s).*[\\u3400-\\u9fff].*")
+                && !message.contains("/") && !message.contains("\\") ? message : "无法读取所选文件或目录。";
     }
 
     private void goBack() {
@@ -248,7 +315,6 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         imports.shutdown();
-        online.shutdownNow();
         if (web != null) {
             surface.removeView(web);
             web.destroy();
@@ -263,34 +329,10 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> choose(true)); }
 
         @JavascriptInterface
-        public void fetchWenku(int request, String action, String value) {
-            if (action == null || value == null || action.length() > 12 || value.length() > 180) {
-                wenkuReply(request, false, "在线书库请求无效。");
-                return;
-            }
-            try {
-                online.execute(() -> {
-                    try {
-                        wenkuReply(request, true, WenkuSource.load(action, value));
-                    } catch (WenkuSource.SourceError error) {
-                        wenkuReply(request, false, error.getMessage());
-                    } catch (IOException error) {
-                        wenkuReply(request, false, "无法连接文库8。请检查网络后重试。");
-                    }
-                });
-            } catch (RejectedExecutionException error) {
-                wenkuReply(request, false, "在线书库正在处理其他请求，请稍后重试。");
-            }
-        }
-
-        @JavascriptInterface
-        public void openWenkuSite(String bookId) {
+        public void readyForFiles() {
             runOnUiThread(() -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(WenkuSource.website(bookId == null ? "" : bookId))));
-                } catch (RuntimeException error) {
-                    Toast.makeText(MainActivity.this, "手机上没有可打开网页的应用", Toast.LENGTH_LONG).show();
-                }
+                readerReady = true;
+                openPendingFile();
             });
         }
 
@@ -308,10 +350,4 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void wenkuReply(int request, boolean ok, String text) {
-        runOnUiThread(() -> {
-            if (web == null) return;
-            web.evaluateJavascript("window.paperWenkuReply?.(" + request + "," + ok + "," + JSONObject.quote(text) + ")", null);
-        });
-    }
 }

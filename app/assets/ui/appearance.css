@@ -13,7 +13,7 @@
     --accent:var(--green); --highlight:color-mix(in srgb,var(--green),var(--card) 84%);
 }
 
-#library { overflow:hidden; background:var(--shell); }
+#library { background:var(--shell); }
 header.shelf-header {
     min-height:62px; padding-inline:max(18px,calc((100% - 724px)/2));
     flex-shrink:0; border-bottom-color:transparent;
@@ -23,9 +23,8 @@ header.shelf-header {
 .wordmark .book-mark::before,.wordmark .book-mark::after { top:9px; width:8px; height:14px; }
 .wordmark .book-mark::before { left:8px; }
 .wordmark .book-mark::after { right:8px; }
-.home-panels { flex:1; overflow:auto; min-height:0; }
 .library-content { margin:auto; padding-top:25px; }
-.shelf-heading h2,.online-book-info h2 { font-family:inherit; font-size:clamp(1.42rem,6vw,1.85rem); font-weight:780; }
+.shelf-heading h2 { font-family:inherit; font-size:clamp(1.42rem,6vw,1.85rem); font-weight:780; }
 .shelf-heading p { margin-top:6px; }
 .primary { border-radius:12px; padding-inline:17px; }
 .tabs { margin-bottom:14px; }
@@ -44,18 +43,6 @@ header.shelf-header {
 }
 .empty-book::before { left:23px; height:26px; top:10px; }
 .empty-book::after { left:10px; top:14px; width:26px; height:16px; border:1px solid var(--green); border-radius:2px; }
-.home-navigation {
-    display:grid; grid-template-columns:1fr 1fr; gap:8px; flex-shrink:0;
-    padding:6px max(14px,calc((100% - 400px)/2)) 7px; border-top:1px solid var(--line); background:var(--card);
-}
-.home-navigation button {
-    display:inline-flex; align-items:center; justify-content:center; gap:8px;
-    border-radius:13px; font-size:.87rem; font-weight:690; color:var(--muted);
-}
-.home-navigation button[aria-current="page"] { color:var(--green); background:var(--highlight); }
-.nav-dot { width:8px; height:8px; border:1.5px solid currentColor; border-radius:50%; }
-.home-navigation button[aria-current="page"] .nav-dot { background:currentColor; }
-
 #reader { background:var(--paper); }
 .reader-header,.reader-footer { background:var(--paper); }
 dialog { border-radius:21px; padding:17px 18px; }
@@ -75,31 +62,3 @@ dialog { border-radius:21px; padding:17px 18px; }
 .swatch.clay { --swatch:#ad4e47; }
 .custom-swatch input { width:25px; height:21px; border:0; background:none; padding:0; cursor:pointer; }
 .settings-version { font-size:.74rem; color:var(--muted); }
-
-.online-actions,.online-book-actions,.detail-toolbar {
-    display:flex; gap:8px; flex-wrap:wrap; align-items:center;
-}
-.online-actions { margin:11px 0 15px; }
-.online-actions button { min-height:36px; font-size:.82rem; }
-.online-feedback {
-    display:flex; gap:8px; align-items:center; justify-content:space-between;
-    border:1px solid var(--line); background:var(--card); margin:10px 0;
-    border-radius:13px; padding:10px 12px; color:var(--muted); font-size:.88rem; line-height:1.55;
-}
-.online-feedback button { flex-shrink:0; }
-.online-book-info { padding:12px 0 20px; }
-#online-book-summary { margin-top:12px; line-height:1.72; white-space:pre-line; overflow-wrap:anywhere; }
-#online-book-author { margin-top:6px; font-size:.86rem; }
-.online-book-actions { margin-top:16px; }
-.detail-toolbar { justify-content:space-between; }
-.detail-toolbar button:first-child { padding-inline-start:0; }
-#online-contents-label { font-size:.95rem; margin-bottom:8px; }
-#online-chapters { margin:0; padding:0; list-style:none; display:grid; gap:2px; }
-#online-chapters button { display:block; width:100%; border-bottom:1px solid var(--line); text-align:left; font-size:.87rem; overflow-wrap:anywhere; }
-.online-card .book-cover { width:44px; height:54px; }
-.online-card .book-copy strong { white-space:normal; overflow-wrap:anywhere; }
-.volume-label { color:var(--muted); font-weight:700; font-size:.81rem; margin:16px 0 3px; }
-.reader-feedback { position:absolute; inset:40% 8% auto; border:1px solid var(--line); border-radius:15px;
-    background:var(--card); color:var(--text); text-align:center; padding:15px; box-shadow:0 8px 30px #0002; }
-.reader-feedback #reader-message { position:static; color:inherit; }
-.reader-feedback button { margin-top:10px; }

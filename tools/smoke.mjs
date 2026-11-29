@@ -129,78 +129,44 @@ try {
     }
     assert.deepEqual(fatal, []);
 
-    const online = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
-    online.setDefaultTimeout(9000);
-    const onlineFatal = [];
-    online.on('pageerror', error => onlineFatal.push(error.message));
-    await online.addInitScript(() => {
-        window.wenkuRequests = [];
-        let secondChapter = 0;
-        window.PaperAndroid = {
-            books:() => '[]', applyTheme:() => {},
-            fetchWenku(id, action, value) {
-                window.wenkuRequests.push([action, value]);
-                const pages = {
-                    recent:'<ul><li>[文庫]《潮灯》 <a href="/novel/0/15/101.htm">最新</a></li></ul>',
-                    search:'<title>用户登录</title><form action="/login.php"><input type="password"></form>',
-                    detail:'<title>《潮灯》 - 文库8</title><div id="content"><table><tr><td>小说作者：测试员</td></tr></table><p><strong>内容简介：</strong>这是一段自制测试简介。</p><a href="/novel/0/15/index.htm">小说目录</a></div>',
-                    catalog:'<table class="css"><tr><td class="vcss">第一卷</td></tr><tr><td class="ccss"><a href="101.htm">序章</a></td><td class="ccss"><a href="102.htm">后续</a></td><td><a href="/novel/0/16/110.htm">其他作品</a></td></tr></table>',
-                };
-                const reply = (ok, value) => setTimeout(() => window.paperWenkuReply(id, ok, value), 5);
-                if (action !== 'chapter') return reply(true, pages[action]);
-                if (value.endsWith('101.htm')) return reply(true, '<div id="content">第一段，灯亮了。<br>窗外开始下雨。<script>throw Error("unsafe fixture")</script></div>');
-                if (++secondChapter === 1) return reply(false, '文库8暂时不可用（403）。');
-                return reply(true, '<div id="content">第二段，潮水到了。</div>');
-            },
-        };
-    });
-    const home = 'http://127.0.0.1:' + server.address().port;
-    await online.goto(home);
-    assert.equal(await online.evaluate(() => window.wenkuRequests.length), 0);
-    await online.screenshot({ path:resolve(fixtures, 'qa-shelf-020.png') });
-    await online.locator('#library-settings').click();
-    const color = () => online.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--green').trim());
-    const initialColor = await color();
-    await online.locator('[data-setting="palette"][data-value="iris"]').click();
-    assert.notEqual(await color(), initialColor);
-    await online.locator('#custom-color').fill('#ffff00');
+    const native = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
+    native.setDefaultTimeout(9000);
+    const nativeErrors = [];
+    native.on('pageerror', error => nativeErrors.push(error.message));
+    const payload = { id:'external-01', name:'系统漫画.cbz', format:'cbz', added:Date.now(), size:400 };
+    await native.addInitScript(book => {
+        window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
+            readyForFiles:() => { window.readyForOpen = true; } };
+    }, payload);
+    const cbz = await readFile(resolve(fixtures, 'ZIP排序.cbz'));
+    await native.route('**/book/external-01/content', route => route.fulfill({ body:cbz }));
+    await native.goto('http://127.0.0.1:' + server.address().port);
+    await native.waitForFunction(() => window.readyForOpen);
+    await native.locator('#library-settings').click();
+    const color = () => native.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--green').trim());
+    const initial = await color();
+    await native.locator('[data-setting="palette"][data-value="iris"]').click();
+    assert.notEqual(await color(), initial);
+    await native.locator('#custom-color').fill('#ffff00');
     assert.notEqual(await color(), '#ffff00');
-    await online.locator('[data-close="settings"]').click();
-    const custom = await color();
-    await online.reload();
-    assert.equal(await color(), custom);
-    assert.equal(await online.evaluate(() => window.wenkuRequests.length), 0);
-
-    await online.locator('[data-home="online"]').click();
-    const query = online.locator('#online-query');
-    await query.fill('测试书名');
-    await online.locator('#online-search button').click();
-    await online.getByText('文库8要求登录。', { exact:false }).waitFor();
-    await query.fill('https://example.com/book/15.htm');
-    await online.locator('#online-search button').click();
-    await online.getByText('请使用文库8的书页、目录或章节链接。').waitFor();
-    assert.equal(await online.evaluate(() => window.wenkuRequests.length), 1);
-    await online.locator('#online-recent').click();
-    await online.getByRole('button', { name:'潮灯' }).waitFor();
-    await online.screenshot({ path:resolve(fixtures, 'qa-online-020.png') });
-    await query.fill('https://www.wenku8.net/book/15.htm');
-    await online.locator('#online-search button').click();
-    await online.getByRole('button', { name:'序章' }).waitFor();
-    assert.equal(await online.getByRole('button', { name:'其他作品' }).count(), 0);
-    await online.locator('#online-save').click();
-    assert.equal(await online.locator('#online-save').textContent(), '已在书架');
-    await online.locator('#online-read').click();
-    await online.locator('article.novel').getByText('第一段，灯亮了。').waitFor();
-    await online.locator('#next').click();
-    await online.locator('#reader-feedback').getByText('文库8暂时不可用（403）。').waitFor();
-    await online.locator('article.novel').getByText('第一段，灯亮了。').waitFor();
-    await online.locator('#reader-retry').click();
-    await online.locator('article.novel').getByText('第二段，潮水到了。').waitFor();
-    await online.locator('#back').click();
-    await online.locator('[data-home="shelf"]').click();
-    await online.getByRole('button', { name:/潮灯.*读到第 2 节/u }).waitFor();
-    assert.deepEqual(onlineFatal, []);
-    console.log('PASS custom colors and persistence, Wenku8 listings, copied links, restricted pages, catalog, chapter retry and shelf save');
+    const chosen = await color();
+    await native.reload();
+    assert.equal(await color(), chosen);
+    await native.evaluate(book => window.paperExternalOpen(book), payload);
+    await native.waitForFunction(() => {
+        const image = document.querySelector('.comic-page img');
+        return image?.complete && image.naturalWidth === 62;
+    });
+    await native.locator('#next').click();
+    await native.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 3');
+    await native.evaluate(book => window.paperExternalOpen(book), payload);
+    await native.waitForFunction(() => {
+        const image = document.querySelector('.comic-page img');
+        return image?.complete && image.naturalWidth === 75;
+    });
+    assert.equal(await native.locator('#progress').textContent(), '2 / 3');
+    assert.deepEqual(nativeErrors, []);
+    console.log('PASS customized colors and system file callback with preserved comic progress');
 } finally {
     await browser?.close();
     server.close();

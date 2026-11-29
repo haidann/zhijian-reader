@@ -11,6 +11,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -26,6 +27,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 final class Library {
+    private static final Object PUBLISH_LOCK = new Object();
     private static final long MAX_BYTES = 350L * 1024 * 1024;
     private static final int MAX_IMAGES = 4000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
@@ -67,19 +69,97 @@ final class Library {
     }
 
     JSONObject importFile(Uri uri) throws Exception {
+        return importFile(uri, null, false);
+    }
+
+    JSONObject openFile(Uri uri, String mime) throws Exception {
+        return importFile(uri, mime, true);
+    }
+
+    private JSONObject importFile(Uri uri, String mime, boolean reuse) throws Exception {
         if (!"content".equals(uri.getScheme())) throw new IOException("无法读取这个文件来源");
         String name = nameOf(uri);
         String format = extension(name);
+        if (reuse && format.isEmpty()) {
+            format = formatForMime(mime == null ? resolver.getType(uri) : mime);
+            if (!format.isEmpty()) name += "." + format;
+        }
         if (!BOOKS.contains(format)) throw new IOException("暂不支持此格式，或文件名缺少扩展名");
         String id = UUID.randomUUID().toString();
         File staging = newStaging(id);
         try {
-            long size = copy(uri, new File(staging, "content"), MAX_BYTES);
+            File content = new File(staging, "content");
+            long size = copy(uri, content, MAX_BYTES);
             JSONObject book = metadata(id, name, format, size);
-            publish(staging, book);
+            synchronized (PUBLISH_LOCK) {
+                if (reuse) {
+                    JSONObject existing = matchingBook(book, content);
+                    if (existing != null) return existing;
+                }
+                publish(staging, book);
+            }
             return book;
         } finally {
             removeTree(staging);
+        }
+    }
+
+    private static String formatForMime(String mime) {
+        switch (mime == null ? "" : mime) {
+            case "application/vnd.comicbook+zip":
+            case "application/x-cbz": return "cbz";
+            case "application/vnd.comicbook-rar":
+            case "application/vnd.comicbook+rar":
+            case "application/x-cbr": return "cbr";
+            case "application/vnd.comicbook+7z":
+            case "application/x-cb7": return "cb7";
+            case "application/zip":
+            case "application/x-zip-compressed": return "zip";
+            case "application/vnd.rar":
+            case "application/rar":
+            case "application/x-rar":
+            case "application/x-rar-compressed": return "rar";
+            case "application/x-7z-compressed": return "7z";
+            case "application/pdf": return "pdf";
+            case "application/epub+zip": return "epub";
+            case "application/x-mobipocket-ebook": return "mobi";
+            case "application/vnd.amazon.ebook": return "azw3";
+            case "text/plain": return "txt";
+            default: return "";
+        }
+    }
+
+    private JSONObject matchingBook(JSONObject book, File staged) throws JSONException {
+        JSONArray items = new JSONArray(list());
+        long size = book.getLong("size");
+        String name = book.getString("name");
+        String format = book.getString("format");
+        for (int index = 0; index < items.length(); index++) {
+            JSONObject item = items.getJSONObject(index);
+            if (size != item.optLong("size") || !name.equals(item.optString("name"))
+                    || !format.equals(item.optString("format"))) continue;
+            try {
+                if (sameFile(staged, file(item.getString("id"), "content"), size)) return item;
+            } catch (IOException ignored) {
+                // A book removed or damaged while importing is not a match.
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameFile(File left, File right, long size) throws IOException {
+        if (right.length() != size) return false;
+        try (DataInputStream a = new DataInputStream(new FileInputStream(left));
+                DataInputStream b = new DataInputStream(new FileInputStream(right))) {
+            byte[] first = new byte[65536];
+            byte[] second = new byte[65536];
+            for (long remaining = size; remaining > 0; remaining -= first.length) {
+                int count = (int) Math.min(first.length, remaining);
+                a.readFully(first, 0, count);
+                b.readFully(second, 0, count);
+                if (!Arrays.equals(first, second)) return false;
+            }
+            return true;
         }
     }
 

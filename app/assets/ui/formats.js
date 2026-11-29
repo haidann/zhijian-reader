@@ -1,7 +1,6 @@
 import DOMPurify from './vendor/purify.es.mjs';
-import { catalogWenku, chapterWenku, describeWenku } from './wenku8.js';
 
-export const NOVELS = new Set(['mobi', 'azw3', 'epub', 'txt', 'online']);
+export const NOVELS = new Set(['mobi', 'azw3', 'epub', 'txt']);
 export const COMICS = new Set(['cbz', 'zip', 'cbr', 'rar', 'cb7', '7z', 'pdf', 'folder']);
 const PAGE_LIMIT = 4000;
 const IMAGE_LIMIT = 36 * 1024 * 1024;
@@ -11,8 +10,8 @@ const allowedImages = { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', we
     gif:'image/gif', avif:'image/avif' };
 
 export const extension = name => name.split('.').at(-1).toLowerCase();
-export const bookTitle = item => ['folder','online'].includes(item.format) ? item.name : item.name.replace(/\.[^.]+$/, '');
-export const labelFormat = item => item.format === 'folder' ? '图片' : item.format === 'online' ? '文库8' : item.format.toUpperCase();
+export const bookTitle = item => item.format === 'folder' ? item.name : item.name.replace(/\.[^.]+$/, '');
+export const labelFormat = item => item.format === 'folder' ? '图片' : item.format.toUpperCase();
 
 const imageType = name => allowedImages[extension(name)];
 const localPath = path => {
@@ -232,31 +231,7 @@ function inspectToc(items, book, level = 0) {
     return records;
 }
 
-async function openOnlineNovel(item) {
-    const sections = item.chapters ?? await catalogWenku(await describeWenku(item.bookId));
-    if (!sections.length) throw new Error('文库8当前没有开放可读的章节。');
-    const content = new Map();
-    return {
-        title:item.name, sections,
-        toc:sections.map((chapter, index) => ({ label:chapter.title, index })),
-        content:async index => {
-            const chapter = sections[index];
-            let paragraphs = content.get(index);
-            if (!paragraphs) {
-                paragraphs = await chapterWenku(chapter);
-                if (content.size >= 3) content.delete(content.keys().next().value);
-                content.set(index, paragraphs);
-            }
-            const fragment = document.createDocumentFragment();
-            fragment.append(nodeWithText('h1', chapter.title));
-            for (const paragraph of paragraphs) fragment.append(nodeWithText('p', paragraph));
-            return fragment;
-        },
-    };
-}
-
 export async function openNovel(item, getFile, encoding) {
-    if (item.format === 'online') return openOnlineNovel(item);
     const source = await getFile();
     if (item.format === 'txt') return openTxt(source, encoding);
     if (item.format === 'mobi' || item.format === 'azw3') await checkMobi(source);
