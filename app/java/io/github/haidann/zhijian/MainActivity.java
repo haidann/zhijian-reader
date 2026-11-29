@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -46,6 +47,8 @@ public final class MainActivity extends Activity {
     private FrameLayout surface;
     private Library library;
     private boolean readerReady;
+    private boolean reading;
+    private boolean darkTheme;
     private Intent pendingView;
     private Intent activeView;
 
@@ -114,6 +117,32 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (readerReady) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+        applySystemBars();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applySystemBars();
+    }
+
+    private void applySystemBars() {
+        if (surface == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller == null) return;
+            int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(darkTheme ? 0 : appearance, appearance);
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (reading) controller.hide(WindowInsets.Type.navigationBars());
+            else controller.show(WindowInsets.Type.navigationBars());
+        } else {
+            int flags = darkTheme ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (reading) flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            surface.setSystemUiVisibility(flags);
+        }
     }
 
     private void acceptView(Intent intent) {
@@ -335,6 +364,13 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void selectFiles() { runOnUiThread(() -> choose(false)); }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> choose(true)); }
 
+        @JavascriptInterface public void setReading(boolean enabled) {
+            runOnUiThread(() -> {
+                reading = enabled;
+                applySystemBars();
+            });
+        }
+
         @JavascriptInterface
         public void readyForFiles() {
             runOnUiThread(() -> {
@@ -351,8 +387,8 @@ public final class MainActivity extends Activity {
                 surface.setBackgroundColor(background);
                 getWindow().setStatusBarColor(background);
                 getWindow().setNavigationBarColor(background);
-                surface.setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                darkTheme = dark;
+                applySystemBars();
             });
         }
     }

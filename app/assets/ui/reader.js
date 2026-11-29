@@ -363,27 +363,29 @@ export class Reader {
     }
 
     async drawPage(renderId, index) {
-        this.zoom = 1;
-        surface.className = 'comic-surface';
-        const frame = document.createElement('div');
-        frame.className = 'comic-page';
-        frame.append(nodeWithText('p', '正在读取页面…'));
-        frame.firstChild.className = 'page-error';
-        surface.replaceChildren(frame);
+        if (!surface.querySelector('.comic-page img')) {
+            surface.className = 'comic-surface';
+            const loading = nodeWithText('p', '正在读取页面…');
+            loading.className = 'page-error comic-page';
+            surface.replaceChildren(loading);
+        }
         const url = await this.image(index);
         if (this.draw !== renderId) return;
-        this.evictImages(index, 2);
         const image = document.createElement('img');
         image.alt = '第 ' + (index + 1) + ' 页';
         image.draggable = false;
-        image.addEventListener('error', () => {
-            const message = nodeWithText('p', '无法显示这一页');
-            message.className = 'page-error';
-            image.replaceWith(message);
-        }, { once:true });
         image.src = url;
-        frame.replaceChildren(image);
+        await image.decode();
+        if (this.draw !== renderId) return;
+        const frame = document.createElement('div');
+        frame.className = 'comic-page';
+        frame.append(image);
+        this.zoom = 1;
+        surface.className = 'comic-surface';
+        surface.replaceChildren(frame);
         surface.scrollTo(0, 0);
+        this.evictImages(index, 2);
+        if (index + 1 < this.count) this.image(index + 1).catch(() => {});
     }
 
     drawStrip(renderId) {

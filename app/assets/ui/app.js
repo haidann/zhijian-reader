@@ -131,6 +131,7 @@ async function getSource(item) {
 
 function openBook(item) {
     active = item;
+    bridge?.setReading?.(true);
     element('library').hidden = true;
     element('reader').hidden = false;
     applyAppearance();
@@ -142,6 +143,7 @@ function backToShelf() {
     saveLocations();
     reader.close();
     active = null;
+    bridge?.setReading?.(false);
     element('reader').hidden = true;
     element('library').hidden = false;
     applyAppearance();

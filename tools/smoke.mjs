@@ -217,6 +217,36 @@ try {
     assert.equal(await native.locator('#progress').textContent(), '2 / 3');
     assert.deepEqual(nativeErrors, []);
     console.log('PASS customized colors and system file callback with preserved comic progress');
+
+    const delayed = await browser.newPage({ viewport:{ width:412, height:915 } });
+    const pdf = { id:'delayed-pdf', name:'delayed.pdf', format:'pdf', added:Date.now(), size:1 };
+    await delayed.addInitScript(book => {
+        window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
+            readyForFiles:() => {} };
+    }, pdf);
+    const pageOne = await readFile(resolve(fixtures, 'images/1.png'));
+    const pageTwo = await readFile(resolve(fixtures, 'images/2.png'));
+    let releasePage;
+    const waitPage = new Promise(resolve => { releasePage = resolve; });
+    let requested;
+    const pageRequested = new Promise(resolve => { requested = resolve; });
+    await delayed.route('**/pdf/delayed-pdf/count', route => route.fulfill({ body:'2' }));
+    await delayed.route('**/pdf/delayed-pdf/0', route => route.fulfill({ body:pageOne, contentType:'image/png' }));
+    await delayed.route('**/pdf/delayed-pdf/1', async route => {
+        requested();
+        await waitPage;
+        await route.fulfill({ body:pageTwo, contentType:'image/png' });
+    });
+    await delayed.goto('http://127.0.0.1:' + server.address().port);
+    await delayed.getByRole('button', { name:/delayed/ }).filter({ has:delayed.locator('strong') }).click();
+    await delayed.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    await delayed.locator('#next').click();
+    await pageRequested;
+    assert.equal(await delayed.locator('.comic-page img').evaluate(image => image.naturalWidth), 62);
+    releasePage();
+    await delayed.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await delayed.close();
+    console.log('PASS old page remains visible until delayed next page is decoded');
 } finally {
     await browser?.close();
     server.close();
