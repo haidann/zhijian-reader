@@ -1,4 +1,4 @@
-import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText, openComic } from './formats.js';
+import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText, openComic, openNovel } from './formats.js';
 import { Reader, convert } from './reader.js';
 import { appearance, defaultColor, validColor } from './appearance.js';
 
@@ -6,7 +6,7 @@ const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
 const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
-    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto' };
+    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto', mobiImport:'original' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
@@ -28,6 +28,21 @@ let toastTimer;
 let saveTimer;
 let pendingRemoval;
 let externalOpen = 0;
+let controlsTimer;
+let tapTimer;
+
+function showReaderControls() {
+    element('reader').classList.remove('controls-hidden');
+    scheduleControls();
+}
+
+function scheduleControls() {
+    clearTimeout(controlsTimer);
+    if (!active || reader.isNovel || document.querySelector('dialog[open]')) return;
+    controlsTimer = setTimeout(() => {
+        if (active && !document.querySelector('dialog[open]')) element('reader').classList.add('controls-hidden');
+    }, 5000);
+}
 
 function saveLocations() {
     clearTimeout(saveTimer);
@@ -129,13 +144,17 @@ async function getSource(item) {
     return new File([await response.blob()], item.name);
 }
 
-function openBook(item) {
+async function openBook(item) {
     active = item;
     bridge?.setReading?.(true);
     element('library').hidden = true;
     element('reader').hidden = false;
     applyAppearance();
-    reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
+    element('reader').classList.remove('comic-reader', 'controls-hidden');
+    await reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
+    if (active !== item || !reader.engine) return;
+    element('reader').classList.toggle('comic-reader', !reader.isNovel);
+    showReaderControls();
 }
 
 function backToShelf() {
@@ -143,6 +162,9 @@ function backToShelf() {
     saveLocations();
     reader.close();
     active = null;
+    clearTimeout(controlsTimer);
+    clearTimeout(tapTimer);
+    element('reader').classList.remove('comic-reader', 'controls-hidden');
     bridge?.setReading?.(false);
     element('reader').hidden = true;
     element('library').hidden = false;
@@ -265,6 +287,48 @@ window.paperImportStarted = () => {
 };
 
 async function confirmImport(book) {
+    if (bridge && prefs.mobiImport === 'convert' && ['mobi', 'azw3'].includes(book.format)) {
+        let engine;
+        let converting = false;
+        try {
+            engine = await openNovel(book, () => getSource(book), prefs.encoding);
+            if (engine.pages) {
+                if (!bridge.beginConversion(book.id)) throw new Error('无法创建转换文件');
+                converting = true;
+                const extensions = { 'image/jpeg':'jpg', 'image/png':'png', 'image/gif':'gif',
+                    'image/webp':'webp', 'image/avif':'avif' };
+                for (let index = 0; index < engine.pages.length; index++) {
+                    const url = await engine.load(index);
+                    try {
+                        const response = await fetch(url);
+                        if (!response.ok) throw new Error('无法读取漫画图片');
+                        const image = await response.blob();
+                        const extension = extensions[image.type];
+                        if (!extension || !bridge.conversionPage(book.id, String(index + 1).padStart(4, '0') + '.' + extension))
+                            throw new Error('无法保存漫画图片');
+                        for (let offset = 0; offset < image.size; offset += 98304) {
+                            const bytes = new Uint8Array(await image.slice(offset, offset + 98304).arrayBuffer());
+                            let binary = '';
+                            for (const byte of bytes) binary += String.fromCharCode(byte);
+                            if (!bridge.conversionChunk(book.id, btoa(binary))) throw new Error('无法写入漫画图片');
+                        }
+                    } finally {
+                        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+                    }
+                }
+                const converted = bridge.finishConversion(book.id, engine.direction || '', true);
+                converting = false;
+                if (!converted) throw new Error('无法保存转换后的漫画');
+                book = JSON.parse(converted);
+            }
+        } catch (error) {
+            console.warn(error);
+            toast('转换未完成，已保留 MOBI 文件');
+        } finally {
+            if (converting) bridge.finishConversion(book.id, '', false);
+            await engine?.dispose?.();
+        }
+    }
     if (!book.pendingArchive) return book;
     try {
         const archive = await openComic(book, () => getSource(book));
@@ -365,6 +429,33 @@ element('previous').onclick = () => reader.step(-1);
 element('next').onclick = () => reader.step(1);
 element('toc').onclick = contents;
 element('bookmark').onclick = addBookmark;
+element('reader').addEventListener('pointerdown', event => {
+    if (event.target.closest('.reader-header,.reader-footer')) scheduleControls();
+});
+element('surface').addEventListener('click', event => {
+    if (!active || reader.isNovel || !reader.engine || event.target.closest('a,button')) return;
+    clearTimeout(tapTimer);
+    if (event.detail > 1 || window.getSelection()?.toString()) return;
+    const bounds = element('surface').getBoundingClientRect();
+    const position = (event.clientX - bounds.left) / bounds.width;
+    tapTimer = setTimeout(() => {
+        if (!active || reader.isNovel || document.querySelector('dialog[open]')) return;
+        if (position >= .3 && position <= .7) {
+            if (element('reader').classList.contains('controls-hidden')) showReaderControls();
+            else {
+                clearTimeout(controlsTimer);
+                element('reader').classList.add('controls-hidden');
+            }
+        } else if (!reader.isStrip && reader.zoom <= 1.02) {
+            const direction = position < .5 ? -1 : 1;
+            reader.step(reader.isReversed ? -direction : direction);
+        }
+    }, 260);
+});
+element('surface').addEventListener('dblclick', () => clearTimeout(tapTimer));
+for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.addEventListener('close', scheduleControls);
+}
 element('jump-form').onsubmit = event => {
     event.preventDefault();
     element('contents').close();

@@ -104,7 +104,9 @@ export async function openComic(item, getFile) {
     }
     const source = await getFile();
     const first = new Uint8Array(await source.slice(0, 4).arrayBuffer());
-    return first[0] === 0x50 && first[1] === 0x4b ? fromZip(source) : fromArchive(source);
+    const comic = await (first[0] === 0x50 && first[1] === 0x4b ? fromZip(source) : fromArchive(source));
+    comic.direction = item.direction;
+    return comic;
 }
 
 function splitTxt(text) {

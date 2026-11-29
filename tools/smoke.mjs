@@ -247,6 +247,33 @@ try {
     await delayed.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
     await delayed.close();
     console.log('PASS old page remains visible until delayed next page is decoded');
+
+    const controls = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
+    await controls.goto('http://127.0.0.1:' + server.address().port);
+    await controls.locator('#browser-files').setInputFiles(resolve(fixtures, 'strip-resume.cbz'));
+    await controls.getByRole('button', { name:/strip-resume/ }).filter({ has:controls.locator('strong') }).click();
+    await controls.waitForFunction(() => document.querySelector('.comic-page img')?.naturalHeight === 12000);
+    const height = await controls.locator('#surface').evaluate(node => node.clientHeight);
+    await controls.waitForFunction(() => document.querySelector('#reader').classList.contains('controls-hidden'), null, { timeout:7000 });
+    assert.equal(await controls.locator('#surface').evaluate(node => node.clientHeight), height);
+    await controls.locator('#surface').tap({ position:{ x:206, y:400 } });
+    await controls.waitForFunction(() => !document.querySelector('#reader').classList.contains('controls-hidden'));
+    await controls.locator('#reader-settings').click();
+    await controls.waitForTimeout(5500);
+    assert.equal(await controls.locator('#settings').evaluate(node => node.open), true);
+    assert.equal(await controls.locator('#reader').evaluate(node => node.classList.contains('controls-hidden')), false);
+    await controls.locator('[data-close="settings"]').click();
+    await controls.locator('#surface').tap({ position:{ x:380, y:400 } });
+    await controls.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 2');
+    await controls.locator('#surface').tap({ position:{ x:20, y:400 } });
+    await controls.waitForFunction(() => document.querySelector('#progress').textContent === '1 / 2');
+    await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
+    await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
+    assert.ok(await controls.locator('#surface').evaluate(node => node.scrollWidth > node.clientWidth && node.scrollHeight > node.clientHeight));
+    await controls.locator('#surface').evaluate(node => { node.scrollLeft = 80; node.scrollTop = 500; });
+    assert.ok(await controls.locator('#surface').evaluate(node => node.scrollLeft > 0 && node.scrollTop > 0));
+    await controls.close();
+    console.log('PASS idle controls, center tap, dialog, side taps, double-tap zoom and two-axis panning');
 } finally {
     await browser?.close();
     server.close();

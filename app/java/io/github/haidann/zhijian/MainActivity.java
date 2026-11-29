@@ -356,6 +356,12 @@ public final class MainActivity extends Activity {
 
     final class Bridge {
         @JavascriptInterface public String books() { return library.list(); }
+        @JavascriptInterface public boolean beginConversion(String id) { return library.beginConversion(id); }
+        @JavascriptInterface public boolean conversionPage(String id, String name) { return library.conversionPage(id, name); }
+        @JavascriptInterface public boolean conversionChunk(String id, String chunk) { return library.conversionChunk(id, chunk); }
+        @JavascriptInterface public String finishConversion(String id, String direction, boolean accepted) {
+            return library.finishConversion(id, direction, accepted);
+        }
         @JavascriptInterface public String finishArchive(String id, boolean accepted) {
             JSONObject book = library.finishArchive(id, accepted);
             return book == null ? null : book.toString();

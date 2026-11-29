@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -19,6 +20,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +31,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 final class Library {
     private static final Object PUBLISH_LOCK = new Object();
@@ -42,6 +48,86 @@ final class Library {
     private final File root;
     private final Map<String, PendingArchive> pendingArchives = new HashMap<>();
     private boolean closed;
+    private final Map<String, ZipOutputStream> conversions = new HashMap<>();
+
+    boolean beginConversion(String id) {
+        synchronized (PUBLISH_LOCK) {
+            if (closed || !ID.matcher(id).matches() || conversions.containsKey(id)) return false;
+            File dir = new File(root, id);
+            try {
+                if (!new File(dir, "content").isFile()) return false;
+                conversions.put(id, new ZipOutputStream(new FileOutputStream(new File(dir, "converted.tmp"))));
+                return true;
+            } catch (IOException error) {
+                return false;
+            }
+        }
+    }
+
+    boolean conversionPage(String id, String name) {
+        synchronized (PUBLISH_LOCK) {
+            ZipOutputStream zip = conversions.get(id);
+            if (zip == null || !name.matches("[0-9]{4}\\.(jpg|png|gif|webp|avif)")) return false;
+            try {
+                zip.putNextEntry(new ZipEntry(name));
+                return true;
+            } catch (IOException error) { return false; }
+        }
+    }
+
+    boolean conversionChunk(String id, String chunk) {
+        synchronized (PUBLISH_LOCK) {
+            ZipOutputStream zip = conversions.get(id);
+            if (zip == null || chunk == null || chunk.length() > 200000) return false;
+            try {
+                zip.write(Base64.decode(chunk, Base64.DEFAULT));
+                return true;
+            } catch (IOException | IllegalArgumentException error) { return false; }
+        }
+    }
+
+    String finishConversion(String id, String direction, boolean accepted) {
+        synchronized (PUBLISH_LOCK) {
+            ZipOutputStream zip = conversions.remove(id);
+            if (zip == null) return null;
+            File dir = new File(root, id);
+            File temp = new File(dir, "converted.tmp");
+            File converted = new File(dir, "converted");
+            File metadata = new File(dir, "book.json");
+            File newMetadata = new File(dir, "book.json.tmp");
+            boolean published = false;
+            try {
+                zip.close();
+                if (!accepted || closed) return null;
+                JSONObject book = new JSONObject(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
+                if (!"mobi".equals(book.optString("format")) && !"azw3".equals(book.optString("format"))) return null;
+                File original = new File(dir, "content");
+                try (InputStream input = new FileInputStream(original)) {
+                    book.put("sourceSha256", sha256(input));
+                }
+                book.put("sourceName", book.getString("name"));
+                book.put("sourceFormat", book.getString("format"));
+                book.put("sourceSize", original.length());
+                Files.move(temp.toPath(), converted.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                book.put("name", book.getString("name").replaceFirst("\\.[^.]+$", "") + ".cbz");
+                book.put("format", "cbz");
+                book.put("size", converted.length());
+                book.put("contentFile", "converted");
+                if ("rtl".equals(direction) || "ltr".equals(direction)) book.put("direction", direction);
+                Files.write(newMetadata.toPath(), book.toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(newMetadata.toPath(), metadata.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                published = true;
+                new File(dir, "content").delete();
+                return book.toString();
+            } catch (Exception error) {
+                return null;
+            } finally {
+                temp.delete();
+                newMetadata.delete();
+                if (!published) converted.delete();
+            }
+        }
+    }
 
     private static final class PendingArchive {
         final JSONObject book;
@@ -170,6 +256,10 @@ final class Library {
     void close() {
         synchronized (PUBLISH_LOCK) {
             closed = true;
+            for (ZipOutputStream zip : conversions.values()) {
+                try { zip.close(); } catch (IOException ignored) {}
+            }
+            conversions.clear();
             for (String id : pendingArchives.keySet()) removeTree(new File(root, "." + id));
             pendingArchives.clear();
         }
@@ -217,6 +307,12 @@ final class Library {
         JSONArray items = new JSONArray(list());
         for (int index = 0; index < items.length(); index++) {
             JSONObject item = items.getJSONObject(index);
+            if (name.equals(item.optString("sourceName")) && format.equals(item.optString("sourceFormat"))
+                    && (size < 0 || size == item.optLong("sourceSize"))) {
+                try (InputStream input = source.open()) {
+                    if (input != null && item.optString("sourceSha256").equals(sha256(input))) return item;
+                } catch (IOException ignored) {}
+            }
             if ((size >= 0 && size != item.optLong("size")) || !name.equals(item.optString("name"))
                     || !format.equals(item.optString("format"))) continue;
             try {
@@ -226,6 +322,20 @@ final class Library {
             }
         }
         return null;
+    }
+
+    private static String sha256(InputStream input) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            StringBuilder result = new StringBuilder();
+            for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value & 255));
+            return result.toString();
+        } catch (NoSuchAlgorithmException error) {
+            throw new IOException(error);
+        }
     }
 
     private static boolean sameFile(FileStream left, File right) throws IOException {
@@ -347,6 +457,16 @@ final class Library {
             throw new IOException("Unknown book resource");
         }
         File file = new File(new File(root, id), name);
+        if ("content".equals(name) && file.isFile()) {
+            File metadata = new File(new File(root, id), "book.json");
+            try {
+                JSONObject book = new JSONObject(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
+                if ("converted".equals(book.optString("contentFile"))) file = new File(new File(root, id), "converted");
+            } catch (IOException | JSONException ignored) {}
+        } else if ("content".equals(name)) {
+            File converted = new File(new File(root, id), "converted");
+            if (converted.isFile()) file = converted;
+        }
         if ("content".equals(name) && !file.isFile()) {
             synchronized (PUBLISH_LOCK) {
                 file = pendingArchives.containsKey(id) ? new File(new File(root, "." + id), name)

@@ -98,6 +98,7 @@ export class Reader {
         this.ratio = 0;
         this.busy = false;
         this.zoom = 1;
+        this.displayedPage = null;
         this.columns = [];
         this.resetImages();
         surface.className = '';
@@ -254,8 +255,10 @@ export class Reader {
         } else if (this.isStrip && !this.stripRestore && surface.scrollTop !== this.lastStripOffset) {
             this.lastStripOffset = surface.scrollTop;
             const bounds = surface.getBoundingClientRect();
-            const page = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 1)
-                ?.closest('[data-page]');
+            const page = [...surface.querySelectorAll('[data-page]')].find(figure => {
+                const frame = figure.getBoundingClientRect();
+                return frame.top <= bounds.top + 1 && frame.bottom > bounds.top + 1;
+            });
             if (!page || page.classList.contains('loading') || !page.firstElementChild) return;
             const index = Number(page.dataset.page);
             const frame = page.getBoundingClientRect();
@@ -379,10 +382,15 @@ export class Reader {
         if (this.draw !== renderId) return;
         const frame = document.createElement('div');
         frame.className = 'comic-page';
+        if (surface.querySelector('.comic-page img') && this.displayedPage !== index) {
+            const forward = index > this.displayedPage;
+            frame.classList.add(forward === this.isReversed ? 'turn-next' : 'turn-previous');
+        }
         frame.append(image);
         this.zoom = 1;
         surface.className = 'comic-surface';
         surface.replaceChildren(frame);
+        this.displayedPage = index;
         surface.scrollTo(0, 0);
         this.evictImages(index, 2);
         if (index + 1 < this.count) this.image(index + 1).catch(() => {});
