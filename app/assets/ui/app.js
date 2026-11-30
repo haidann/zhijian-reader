@@ -6,7 +6,8 @@ const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
 const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
-    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto', mobiImport:'original' };
+    layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto',
+    mobiImport:'original', upscale:'anime4k' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
@@ -58,6 +59,11 @@ const reader = new Reader((book, position, novel) => {
     record.lastRead = Date.now();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveLocations, 150);
+}, () => {
+    updateSetting('comic', reader.isReversed ? 'spread-rtl' : 'spread-ltr');
+    toast('已合并相邻两页，可在设置中切换阅读模式');
+}, () => {
+    toast('当前设备暂不支持轻量超分，正在显示原图');
 });
 
 function toast(text) {

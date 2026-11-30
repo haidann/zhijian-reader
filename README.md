@@ -1,6 +1,6 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.4](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.4)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.5](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.5)
 
 ## 试读
 
@@ -26,6 +26,8 @@
 
 「设置 → 导入 MOBI 漫画」可选择保留 MOBI，或在导入时将识别出的图片漫画转换为 CBZ。转换成功后书库保留 CBZ，转换失败时保留原有书库副本。手机里选择的原文件不会被修改。转换期间需要额外空间保存新文件。
 
+漫画向下滑动可从当前页进入相邻双页显示，也可在设置中切换单页、双页和条漫。小说选择「横排连续滚动」可跨章节滑动。双击和双指缩放以触点为中心。漫画画质可选择原图或基于 Anime4K 的轻量超分，受设备 GPU 支持情况与图像尺寸限制。
+
 ## 构建
 
 安装 JDK、Android SDK Platform 35 和 Build Tools 35.0.0。Windows PowerShell 7 的构建脚本直接调用 SDK 工具。项目已带上构建所需的阅读模块，构建过程无需下载运行时依赖。
@@ -45,6 +47,7 @@
 - 使用 [opencc-js 1.4.2](https://github.com/nk2028/opencc-js) 的 OpenCC 字典进行台湾繁体和简体转换。
 - 使用 [libarchive.js 2.0.2](https://github.com/nika-begiashvili/libarchivejs) 的 WebAssembly 解压 RAR 和 7Z，并以 [Mihon](https://github.com/mihonapp/mihon) 的本地漫画体验作为参考。
 - 使用 [DOMPurify 3.5.0](https://github.com/cure53/DOMPurify) 清理第三方书籍的正文 HTML。上游许可位于 `app/assets/ui/licenses`。
+- 使用 [Anime4K.js](https://github.com/monyone/Anime4K.js) 的 Anime4K 轻量 2 倍模型进行设备端画质增强，许可位于 `app/assets/ui/licenses`。
 - 参考 [Readest 的主题设计](https://github.com/readest/readest/blob/main/apps/readest-app/DESIGN.md) 和 [Mihon](https://github.com/mihonapp/mihon) 的明暗主题设计界面颜色。
 
 ## 回归检查

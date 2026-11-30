@@ -12,8 +12,10 @@ const convert = (text, script) => converters[script]?.(text) ?? text;
 let pinch = null;
 
 export class Reader {
-    constructor(onPosition) {
+    constructor(onPosition, onContinuous, onUpscaleUnavailable) {
         this.onPosition = onPosition;
+        this.onContinuous = onContinuous;
+        this.onUpscaleUnavailable = onUpscaleUnavailable;
         this.session = 0;
         this.draw = 0;
         this.index = 0;
@@ -22,7 +24,7 @@ export class Reader {
         surface.addEventListener('scroll', () => this.scrolled(), { passive:true });
         surface.addEventListener('click', event => this.anchorClick(event));
         new ResizeObserver(() => {
-            if (this.isNovel && this.engine && !this.busy) {
+            if (this.isNovel && !this.isNovelContinuous && this.engine && !this.busy) {
                 this.measureVerticalColumns();
                 this.restore(this.ratio);
             }
@@ -33,9 +35,12 @@ export class Reader {
     get isNovel() { return this.engine ? Boolean(this.engine.sections) : NOVELS.has(this.item?.format); }
     get count() { return this.isNovel ? this.engine?.sections.length || 0 : this.engine?.pages.length || 0; }
     get isVertical() { return this.isNovel && this.prefs.layout === 'vertical'; }
+    get isNovelContinuous() { return this.isNovel && this.prefs.layout === 'continuous'; }
     get isStrip() { return !this.isNovel && this.prefs.comic === 'scroll'; }
+    get isSpread() { return !this.isNovel && this.prefs.comic?.startsWith('spread-'); }
     get isReversed() {
         return this.isVertical || (!this.isNovel && (this.prefs.comic === 'rtl'
+            || this.prefs.comic === 'spread-rtl'
             || (this.prefs.comic === 'auto' && this.engine?.direction === 'rtl')));
     }
     get chapterName() {
@@ -90,6 +95,13 @@ export class Reader {
         this.observer?.disconnect();
         this.observer = null;
         this.stripRestore = null;
+        this.novelLoading = new Set();
+        this.upscaleWorker?.terminate();
+        this.upscaleWorker = null;
+        if (this.upscaledURL) URL.revokeObjectURL(this.upscaledURL);
+        this.upscaledURL = null;
+        this.spreadEnhancedURLs?.forEach(url => URL.revokeObjectURL(url));
+        this.spreadEnhancedURLs = [];
         this.engine?.dispose?.()?.catch?.(error => console.warn(error));
         this.engine = null;
         this.item = null;
@@ -107,6 +119,8 @@ export class Reader {
     }
 
     resetImages() {
+        this.stripEnhancedURLs?.forEach(url => URL.revokeObjectURL(url));
+        this.stripEnhancedURLs = new Map();
         this.images?.forEach(async pending => {
             try {
                 const url = await pending;
@@ -135,6 +149,12 @@ export class Reader {
             if (this.isStrip) {
                 const frame = surface.querySelector('[data-page="' + page + '"]');
                 if (frame && !frame.classList.contains('loading')) {
+                    const image = frame.querySelector('img');
+                    const enhanced = this.stripEnhancedURLs?.get(image);
+                    if (enhanced) {
+                        URL.revokeObjectURL(enhanced);
+                        this.stripEnhancedURLs.delete(image);
+                    }
                     frame.style.minHeight = frame.offsetHeight + 'px';
                     frame.replaceChildren();
                     this.observer?.observe(frame);
@@ -148,7 +168,9 @@ export class Reader {
         byId('progress-line').style.width = (progress * 100).toFixed(1) + '%';
         byId('progress').textContent = !this.count ? '' : this.isNovel
             ? Math.min(100, Math.floor(progress * 100)) + '%'
-            : (this.index + 1) + ' / ' + this.count;
+            : this.isSpread && this.index + 1 < this.count
+                ? (this.index + 1) + '–' + (this.index + 2) + ' / ' + this.count
+                : (this.index + 1) + ' / ' + this.count;
         byId('reader-chapter').textContent = this.isNovel
             ? convert(this.chapterName, this.prefs.script) : this.item?.format.toUpperCase() ?? '';
         byId('bookmark').disabled = !this.engine || !this.count;
@@ -156,7 +178,8 @@ export class Reader {
         byId('toc').textContent = this.isNovel ? '目录' : '跳页';
         const next = byId('next');
         const prev = byId('previous');
-        next.disabled = !this.count || (this.index === this.count - 1 && (!this.isNovel || this.extent() < 2 || this.ratio >= .995));
+        next.disabled = !this.count || ((!this.isNovel && this.index + (this.isSpread ? 2 : 1) >= this.count)
+            || (this.isNovel && this.index === this.count - 1 && (this.extent() < 2 || this.ratio >= .995)));
         prev.disabled = !this.count || (this.index === 0 && (!this.isNovel || this.extent() < 2 || this.ratio <= .005));
         const controls = byId('bookmark');
         const counter = byId('progress');
@@ -243,7 +266,26 @@ export class Reader {
 
     scrolled() {
         if (!this.engine || this.busy) return;
-        if (this.isNovel) {
+        if (this.isNovelContinuous) {
+            const articles = [...surface.querySelectorAll('article[data-section]')];
+            const bounds = surface.getBoundingClientRect();
+            const readingLine = bounds.top + bounds.height * .35;
+            const atEnd = surface.scrollTop + surface.clientHeight >= surface.scrollHeight - 2
+                && Number(articles.at(-1)?.dataset.section) === this.count - 1;
+            const current = atEnd ? articles.at(-1)
+                : articles.find(article => article.getBoundingClientRect().bottom > readingLine) ?? articles.at(-1);
+            if (current) {
+                const rect = current.getBoundingClientRect();
+                this.index = Number(current.dataset.section);
+                this.ratio = clamp((readingLine - rect.top) / Math.max(1, rect.height), 0, 1);
+                this.persist();
+            }
+            if (surface.scrollTop < surface.clientHeight && Number(articles[0]?.dataset.section) > 0)
+                this.loadNovelNeighbor(Number(articles[0].dataset.section) - 1, true, this.draw);
+            if (surface.scrollHeight - surface.scrollTop - surface.clientHeight < surface.clientHeight * 2
+                    && Number(articles.at(-1)?.dataset.section) < this.count - 1)
+                this.loadNovelNeighbor(Number(articles.at(-1).dataset.section) + 1, false, this.draw);
+        } else if (this.isNovel) {
             this.maskVerticalEdges();
             const extent = this.extent();
             const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
@@ -267,6 +309,9 @@ export class Reader {
             this.index = index;
             this.ratio = ratio;
             this.persist();
+            const image = page.querySelector('img');
+            if (image && this.prefs.upscale === 'anime4k' && !this.upscaleUnavailable && !this.upscaleWorker && !this.stripEnhancedURLs.has(image))
+                this.enhancePage(image, this.draw);
         }
     }
 
@@ -295,9 +340,8 @@ export class Reader {
         }
     }
 
-    async drawNovel(renderId, index, ratio, target) {
+    async makeNovelArticle(index, target) {
         const result = await this.engine.content(index, target);
-        if (this.draw !== renderId) return;
         const article = document.createElement('article');
         article.className = 'novel ' + this.prefs.layout;
         article.lang = this.prefs.script === 'taiwan' ? 'zh-TW' : 'zh-CN';
@@ -328,11 +372,25 @@ export class Reader {
                 node.replaceWith(fragments);
             }
         }
+        return { article, result };
+    }
+
+    async drawNovel(renderId, index, ratio, target) {
+        const { article, result } = await this.makeNovelArticle(index, target);
+        if (this.draw !== renderId) return;
         surface.className = this.prefs.layout;
+        if (this.isNovelContinuous) article.dataset.section = index;
         surface.replaceChildren(article);
-        this.measureVerticalColumns();
         const anchor = result.anchorId && [...article.querySelectorAll('[data-book-id]')]
             .find(element => element.dataset.bookId === result.anchorId);
+        if (this.isNovelContinuous) {
+            surface.scrollTop = Math.max(0, article.offsetHeight * ratio - surface.clientHeight * .35);
+            this.ratio = ratio;
+            if (anchor) anchor.scrollIntoView({ block:'start' });
+            this.loadNovelNeighbor(index + 1, false, renderId);
+            return;
+        }
+        this.measureVerticalColumns();
         this.restore(ratio);
         if (anchor) this.goToAnchor(anchor);
         if (this.extent() < 2) this.ratio = 1;
@@ -345,6 +403,31 @@ export class Reader {
                     }
                 }, { once:true });
             }
+        }
+    }
+
+    async loadNovelNeighbor(index, before, renderId) {
+        if (index < 0 || index >= this.count || this.novelLoading.has(index)
+                || surface.querySelector('article[data-section="' + index + '"]')) return;
+        this.novelLoading.add(index);
+        try {
+            const { article } = await this.makeNovelArticle(index);
+            if (this.draw !== renderId || !this.isNovelContinuous) return;
+            article.dataset.section = index;
+            if (before) {
+                const previous = surface.scrollHeight;
+                surface.prepend(article);
+                surface.scrollTop += surface.scrollHeight - previous;
+            } else {
+                surface.append(article);
+                if (surface.scrollHeight <= surface.clientHeight * 2) {
+                    requestAnimationFrame(() => this.loadNovelNeighbor(index + 1, false, renderId));
+                }
+            }
+        } catch (error) {
+            console.warn(error);
+        } finally {
+            this.novelLoading.delete(index);
         }
     }
 
@@ -366,34 +449,112 @@ export class Reader {
     }
 
     async drawPage(renderId, index) {
+        this.upscaleWorker?.terminate();
+        this.upscaleWorker = null;
         if (!surface.querySelector('.comic-page img')) {
             surface.className = 'comic-surface';
             const loading = nodeWithText('p', '正在读取页面…');
             loading.className = 'page-error comic-page';
             surface.replaceChildren(loading);
         }
-        const url = await this.image(index);
-        if (this.draw !== renderId) return;
-        const image = document.createElement('img');
-        image.alt = '第 ' + (index + 1) + ' 页';
-        image.draggable = false;
-        image.src = url;
-        await image.decode();
+        const indexes = this.isSpread && index + 1 < this.count ? [index, index + 1] : [index];
+        const images = await Promise.all(indexes.map(async page => {
+            const url = await this.image(page);
+            const image = document.createElement('img');
+            image.alt = '第 ' + (page + 1) + ' 页';
+            image.draggable = false;
+            image.src = url;
+            await image.decode();
+            return image;
+        }));
         if (this.draw !== renderId) return;
         const frame = document.createElement('div');
-        frame.className = 'comic-page';
+        frame.className = 'comic-page' + (this.isSpread ? ' spread' : '');
         if (surface.querySelector('.comic-page img') && this.displayedPage !== index) {
             const forward = index > this.displayedPage;
             frame.classList.add(forward === this.isReversed ? 'turn-next' : 'turn-previous');
         }
-        frame.append(image);
+        if (this.isSpread) {
+            const spread = document.createElement('div');
+            spread.className = 'comic-spread';
+            spread.append(...(this.isReversed ? images.toReversed() : images));
+            frame.append(spread);
+        } else frame.append(images[0]);
         this.zoom = 1;
         surface.className = 'comic-surface';
         surface.replaceChildren(frame);
+        if (this.upscaledURL) URL.revokeObjectURL(this.upscaledURL);
+        this.upscaledURL = null;
+        this.spreadEnhancedURLs?.forEach(url => URL.revokeObjectURL(url));
+        this.spreadEnhancedURLs = [];
         this.displayedPage = index;
         surface.scrollTo(0, 0);
         this.evictImages(index, 2);
-        if (index + 1 < this.count) this.image(index + 1).catch(() => {});
+        const following = index + indexes.length;
+        if (following < this.count) this.image(following).catch(() => {});
+        if (this.prefs.upscale === 'anime4k' && !this.upscaleUnavailable)
+            this.enhancePage(images[0], renderId, images[1]);
+    }
+
+    async enhancePage(image, renderId, nextImage) {
+        try {
+            if (!window.Worker || !window.createImageBitmap || !window.OffscreenCanvas) {
+                this.upscaleUnavailable = true;
+                this.onUpscaleUnavailable?.();
+                return;
+            }
+            const response = await fetch(image.src);
+            if (!response.ok || this.draw !== renderId) return;
+            const source = await response.blob();
+            if (this.draw !== renderId) return;
+            const { createUpscaleWorker } = await import('./upscale-loader.js');
+            const { worker, url:workerURL } = await createUpscaleWorker();
+            if (this.draw !== renderId || !image.isConnected) {
+                worker.terminate();
+                URL.revokeObjectURL(workerURL);
+                return;
+            }
+            this.upscaleWorker = worker;
+            const timer = setTimeout(() => {
+                worker.terminate();
+                URL.revokeObjectURL(workerURL);
+                if (this.upscaleWorker === worker) this.upscaleWorker = null;
+            }, 20000);
+            worker.onmessage = async event => {
+                clearTimeout(timer);
+                worker.terminate();
+                URL.revokeObjectURL(workerURL);
+                if (this.upscaleWorker === worker) this.upscaleWorker = null;
+                if (event.data.error?.includes('GPU unavailable')) {
+                    this.upscaleUnavailable = true;
+                    this.onUpscaleUnavailable?.();
+                }
+                if (!event.data.image || this.draw !== renderId || !image.isConnected || this.zoom > 1.02) return;
+                const url = URL.createObjectURL(event.data.image);
+                const enhanced = new Image();
+                enhanced.src = url;
+                try {
+                    await enhanced.decode();
+                    if (this.draw !== renderId || !image.isConnected || this.zoom > 1.02) return URL.revokeObjectURL(url);
+                    image.src = url;
+                    if (this.isStrip) this.stripEnhancedURLs.set(image, url);
+                    else if (this.isSpread) this.spreadEnhancedURLs.push(url);
+                    else this.upscaledURL = url;
+                    if (nextImage) this.enhancePage(nextImage, renderId);
+                } catch {
+                    URL.revokeObjectURL(url);
+                }
+            };
+            worker.onerror = () => {
+                clearTimeout(timer);
+                worker.terminate();
+                URL.revokeObjectURL(workerURL);
+                if (this.upscaleWorker === worker) this.upscaleWorker = null;
+            };
+            worker.postMessage(source);
+        } catch (error) {
+            console.warn('Image enhancement unavailable', error);
+        }
     }
 
     drawStrip(renderId) {
@@ -467,6 +628,8 @@ export class Reader {
                 figure.classList.remove('loading');
                 figure.style.removeProperty('min-height');
                 this.finishStripRestore(figure, true);
+                if (index === this.index && this.prefs.upscale === 'anime4k' && !this.upscaleUnavailable && !this.upscaleWorker)
+                    this.enhancePage(image, renderId);
             }, { once:true });
             image.src = source;
             figure.replaceChildren(image);
@@ -477,7 +640,11 @@ export class Reader {
 
     async step(direction) {
         if (this.busy || !this.count) return;
-        if (!this.isNovel) return this.show(this.index + direction);
+        if (!this.isNovel) return this.show(this.index + direction * (this.isSpread ? 2 : 1));
+        if (this.isNovelContinuous) {
+            surface.scrollBy({ top:direction * surface.clientHeight * .9, behavior:'smooth' });
+            return;
+        }
         const extent = this.extent();
         const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
         const viewport = this.isVertical ? surface.clientWidth : surface.clientHeight;
@@ -510,21 +677,40 @@ export class Reader {
             this.resetImages();
             return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
+        if (this.engine && !this.isNovel && previous.upscale !== next.upscale) {
+            if (this.isStrip) {
+                this.observer?.disconnect();
+                this.observer = null;
+                this.resetImages();
+            }
+            return this.show(position.index, this.isStrip ? position.ratio : 0);
+        }
     }
 
     comicGestures() {
         let point = null;
         const comicPage = () => this.item && !this.isNovel && !this.isStrip && surface.querySelector('.comic-page img');
-        const zoomTo = value => {
+        const zoomTo = (value, clientX, clientY) => {
             if (!comicPage()) return;
             const frame = surface.firstElementChild;
+            const image = this.isSpread ? frame.querySelector('.comic-spread') : comicPage();
+            const before = image.getBoundingClientRect();
+            const x = clamp((clientX - before.left) / Math.max(before.width, 1), 0, 1);
+            const y = clamp((clientY - before.top) / Math.max(before.height, 1), 0, 1);
             this.zoom = clamp(value, 1, 3.6);
             frame.classList.toggle('zoomed', this.zoom > 1.02);
             frame.style.setProperty('--zoom-width', this.zoom * surface.clientWidth + 'px');
             if (this.zoom <= 1.02) surface.scrollTo(0, 0);
+            else {
+                const after = image.getBoundingClientRect();
+                surface.scrollLeft += after.left + x * after.width - clientX;
+                surface.scrollTop += after.top + y * after.height - clientY;
+            }
         };
         const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
-        surface.addEventListener('dblclick', () => { if (comicPage()) zoomTo(this.zoom > 1.02 ? 1 : 1.75); });
+        surface.addEventListener('dblclick', event => {
+            if (comicPage()) zoomTo(this.zoom > 1.02 ? 1 : 1.75, event.clientX, event.clientY);
+        });
         surface.addEventListener('touchstart', event => {
             if (!comicPage()) return;
             if (event.touches.length === 2) {
@@ -537,7 +723,9 @@ export class Reader {
         surface.addEventListener('touchmove', event => {
             if (pinch && event.touches.length === 2 && comicPage() && event.cancelable) {
                 event.preventDefault();
-                zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance));
+                zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance),
+                    (event.touches[0].clientX + event.touches[1].clientX) / 2,
+                    (event.touches[0].clientY + event.touches[1].clientY) / 2);
             }
         }, { passive:false });
         surface.addEventListener('touchend', event => {
@@ -546,6 +734,8 @@ export class Reader {
                 const dy = event.changedTouches[0].clientY - point.y;
                 if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
                     this.step(Math.sign(dx) * (this.isReversed ? 1 : -1));
+                } else if (dy > 80 && dy > Math.abs(dx) * 1.4) {
+                    this.onContinuous?.();
                 }
                 point = null;
             }

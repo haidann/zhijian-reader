@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light dark">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self'; base-uri 'none'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
     <title>纸间</title>
     <link rel="stylesheet" href="./styles.css">
     <link rel="stylesheet" href="./appearance.css">
@@ -84,6 +84,7 @@
         <fieldset data-for="novel"><legend>小说排版</legend><div class="choices">
             <button data-setting="layout" data-value="horizontal" type="button">横排</button>
             <button data-setting="layout" data-value="vertical" type="button">直排 · 右起</button>
+            <button data-setting="layout" data-value="continuous" type="button">横排连续滚动</button>
         </div></fieldset>
         <fieldset data-for="novel"><legend>小说字形</legend><div class="choices">
             <button data-setting="script" data-value="original" type="button">原文</button>
@@ -104,9 +105,15 @@
             <button data-setting="comic" data-value="auto" type="button">随书方向</button>
             <button data-setting="comic" data-value="ltr" type="button">左到右</button>
             <button data-setting="comic" data-value="rtl" type="button">右到左</button>
+            <button data-setting="comic" data-value="spread-ltr" type="button">双页左起</button>
+            <button data-setting="comic" data-value="spread-rtl" type="button">双页右起</button>
             <button data-setting="comic" data-value="scroll" type="button">条漫</button>
         </div></fieldset>
-        <p class="settings-version" id="release-version">纸间 v0.2.4</p>
+        <fieldset data-for="comic"><legend>漫画画质</legend><div class="choices">
+            <button data-setting="upscale" data-value="off" type="button">原图</button>
+            <button data-setting="upscale" data-value="anime4k" type="button">轻量超分</button>
+        </div></fieldset>
+        <p class="settings-version" id="release-version">纸间 v0.2.5</p>
     </dialog>
 
     <dialog id="contents">

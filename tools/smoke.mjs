@@ -41,7 +41,7 @@ try {
     });
     await page.addInitScript(() => {
         if (!localStorage.getItem('paper.preferences')) {
-            localStorage.setItem('paper.preferences', JSON.stringify({ comic:'ltr', palette:'iris' }));
+            localStorage.setItem('paper.preferences', JSON.stringify({ comic:'ltr', palette:'iris', upscale:'off' }));
         }
     });
     await page.goto('http://127.0.0.1:' + server.address().port);
@@ -94,6 +94,14 @@ try {
     await change('theme','night');
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'night');
     await page.screenshot({ path:resolve(fixtures, 'qa-vertical.png') });
+    await change('layout', 'continuous');
+    await page.waitForFunction(() => document.querySelector('article[data-section="1"]'));
+    await surface.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await page.waitForFunction(() => document.querySelector('#reader-chapter')?.textContent.includes('第 2 节'));
+    await page.locator('#back').click();
+    await page.locator('#sample-book').click();
+    await page.waitForFunction(() => document.querySelector('article[data-section="1"]'));
+    await expectText('#reader-chapter', '第 2 节');
     await page.locator('#back').click();
     console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume and night theme');
 
@@ -140,6 +148,15 @@ try {
         await comicImage(62);
         await page.locator('#next').click();
         await comicImage(82);
+        await change('comic', 'spread-rtl');
+        await expectText('#progress', '3 / 3');
+        await page.locator('#previous').click();
+        await expectText('#progress', '1–2 / 3');
+        assert.deepEqual(await page.locator('.comic-spread img').evaluateAll(
+            images => images.map(image => image.naturalWidth)), [62, 75]);
+        await page.locator('#next').click();
+        await expectText('#progress', '3 / 3');
+        await change('comic', 'auto');
         await page.locator('#back').click();
         console.log('PASS embedded images, reading direction, page order, resume:', filename);
     }
@@ -185,6 +202,7 @@ try {
     native.on('pageerror', error => nativeErrors.push(error.message));
     const payload = { id:'external-01', name:'系统漫画.cbz', format:'cbz', added:Date.now(), size:400 };
     await native.addInitScript(book => {
+        if (!localStorage.getItem('paper.preferences')) localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
         window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
             readyForFiles:() => { window.readyForOpen = true; } };
     }, payload);
@@ -221,6 +239,7 @@ try {
     const delayed = await browser.newPage({ viewport:{ width:412, height:915 } });
     const pdf = { id:'delayed-pdf', name:'delayed.pdf', format:'pdf', added:Date.now(), size:1 };
     await delayed.addInitScript(book => {
+        localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
         window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
             readyForFiles:() => {} };
     }, pdf);
@@ -249,6 +268,7 @@ try {
     console.log('PASS old page remains visible until delayed next page is decoded');
 
     const controls = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
+    await controls.addInitScript(() => localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' })));
     await controls.goto('http://127.0.0.1:' + server.address().port);
     await controls.locator('#browser-files').setInputFiles(resolve(fixtures, 'strip-resume.cbz'));
     await controls.getByRole('button', { name:/strip-resume/ }).filter({ has:controls.locator('strong') }).click();
@@ -267,13 +287,69 @@ try {
     await controls.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 2');
     await controls.locator('#surface').tap({ position:{ x:20, y:400 } });
     await controls.waitForFunction(() => document.querySelector('#progress').textContent === '1 / 2');
+    const focusBefore = await controls.locator('.comic-page img').evaluate(image => {
+        const rect = image.getBoundingClientRect();
+        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height };
+    });
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
     await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
+    const focusAfter = await controls.locator('.comic-page img').evaluate(image => {
+        const rect = image.getBoundingClientRect();
+        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height };
+    });
+    assert.ok(Math.abs(focusBefore.x - focusAfter.x) < .02 && Math.abs(focusBefore.y - focusAfter.y) < .02,
+        'Zoom should preserve the image point under the fingers');
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollWidth > node.clientWidth && node.scrollHeight > node.clientHeight));
     await controls.locator('#surface').evaluate(node => { node.scrollLeft = 80; node.scrollTop = 500; });
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollLeft > 0 && node.scrollTop > 0));
+    await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
+    const cdp = await controls.context().newCDPSession(controls);
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:206, y:300 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:206, y:500 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    await controls.waitForFunction(() => document.querySelectorAll('.comic-spread img').length === 2);
+    assert.deepEqual(await controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.naturalWidth)), [360, 75]);
     await controls.close();
     console.log('PASS idle controls, center tap, dialog, side taps, double-tap zoom and two-axis panning');
+
+    const scaler = await browser.newPage();
+    await scaler.goto('http://127.0.0.1:' + server.address().port);
+    const result = await scaler.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, 64, 64);
+        context.fillStyle = '#000';
+        context.fillRect(20, 0, 5, 64);
+        const source = await new Promise(resolve => canvas.toBlob(resolve));
+        const { createUpscaleWorker } = await import('./upscale-loader.js');
+        const { worker, url } = await createUpscaleWorker();
+        return await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Upscaling timed out')), 25000);
+            worker.onerror = event => reject(new Error(event.message));
+            worker.onmessage = async event => {
+                clearTimeout(timer);
+                worker.terminate();
+                URL.revokeObjectURL(url);
+                if (event.data.error) return reject(new Error(event.data.error));
+                const bitmap = await createImageBitmap(event.data.image);
+                const output = document.createElement('canvas');
+                output.width = bitmap.width;
+                output.height = bitmap.height;
+                const ctx = output.getContext('2d');
+                ctx.drawImage(bitmap, 0, 0);
+                const white = ctx.getImageData(10, 60, 1, 1).data[0];
+                const black = ctx.getImageData(44, 60, 1, 1).data[0];
+                resolve([bitmap.width, bitmap.height, white > 180, black < 100]);
+            };
+            worker.postMessage(source);
+        });
+    });
+    assert.deepEqual(result, [128, 128, true, true]);
+    await scaler.close();
+    console.log('PASS Anime4K worker produced a genuine 2x image');
 } finally {
     await browser?.close();
     server.close();
