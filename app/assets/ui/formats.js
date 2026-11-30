@@ -10,6 +10,10 @@ const allowedImages = { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', we
     gif:'image/gif', avif:'image/avif' };
 
 export const extension = name => name.split('.').at(-1).toLowerCase();
+export const bookFormat = name => {
+    const suffix = extension(name);
+    return suffix === 'equb' ? 'epub' : suffix;
+};
 export const bookTitle = item => item.format === 'folder' ? item.name : item.name.replace(/\.[^.]+$/, '');
 export const labelFormat = item => item.format === 'folder' ? '图片' : item.format.toUpperCase();
 
@@ -183,7 +187,11 @@ export function safeContent(raw, contentType) {
     let document = parser.parseFromString(raw,
         /xhtml|xml/.test(contentType) ? 'application/xhtml+xml' : 'text/html');
     if (!document.body) document = parser.parseFromString(raw, 'text/html');
-    const fragment = DOMPurify.sanitize(document.body.innerHTML, {
+    return sanitizeBody(document.body);
+}
+
+function sanitizeBody(body) {
+    const fragment = DOMPurify.sanitize(body.innerHTML, {
         RETURN_DOM_FRAGMENT:true, ALLOWED_TAGS:permittedTags,
         ALLOWED_ATTR:['src','alt','id','href','colspan','rowspan'],
         ALLOW_DATA_ATTR:false, ALLOW_ARIA_ATTR:false,
@@ -238,23 +246,34 @@ export async function openNovel(item, getFile, encoding) {
     if (item.format === 'txt') return openTxt(source, encoding);
     const mobi = item.format === 'mobi' || item.format === 'azw3';
     if (mobi) await checkMobi(source);
-    const { makeBook } = await import('./vendor/foliate/view.js');
-    const book = await makeBook(source);
+    const epub = item.format === 'epub' ? await (await import('./epub-reader.js')).openEpub(source) : null;
+    const book = epub?.book ?? await (await import('./vendor/foliate/view.js')).makeBook(source);
     const sections = book.sections || [];
     const rawDocuments = new Map();
     try {
         if (mobi) {
             const { openMobiComic } = await import('./mobi-comic.js');
             const comic = await openMobiComic(book, PAGE_LIMIT, IMAGE_LIMIT);
-            if (comic) return comic;
+            if (comic) return { ...comic, cover:() => book.getCover?.() };
         }
         const toc = inspectToc(book.toc, book, mobi);
         return {
             title: typeof book.metadata?.title === 'string' ? book.metadata.title : undefined,
             sections, toc,
+            startIndex:epub ? Math.max(0, sections.findIndex(section => section.linear !== 'no')) : 0,
+            cover:epub?.cover ?? (() => book.getCover?.()),
             content: async (index, target) => {
                 const section = sections[index];
                 if (!section) throw new Error('未找到这个章节。');
+                if (epub) {
+                    const { body, document } = await epub.readBody(section);
+                    const anchor = target && book.resolveHref(target.href)?.anchor(document);
+                    const fragment = sanitizeBody(body);
+                    if (!fragment.textContent.trim() && !fragment.querySelector('img')) {
+                        throw new Error('这一章没有可显示的正文或图片。');
+                    }
+                    return { fragment, anchorId:anchor?.id };
+                }
                 if (!rawDocuments.has(index)) {
                     const url = await section.load();
                     const response = await fetch(url);
@@ -276,10 +295,11 @@ export async function openNovel(item, getFile, encoding) {
                 }
                 return { fragment, anchorId };
             },
-            dispose: () => book.destroy?.(),
+            dispose: epub?.dispose ?? (() => book.destroy?.()),
         };
     } catch (error) {
-        book.destroy?.();
+        if (epub) await epub.dispose();
+        else book.destroy?.();
         throw error;
     }
 }

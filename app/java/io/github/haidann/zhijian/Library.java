@@ -38,6 +38,7 @@ final class Library {
     private static final Object PUBLISH_LOCK = new Object();
     private static boolean cleanedStaging;
     private static final long MAX_BYTES = 350L * 1024 * 1024;
+    private static final int MAX_COVER_BASE64 = 220000;
     private static final int MAX_IMAGES = 4000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private static final Set<String> BOOKS = new HashSet<>(Arrays.asList("mobi", "azw3", "epub", "txt", "cbz",
@@ -190,9 +191,13 @@ final class Library {
         if (!"content".equals(uri.getScheme())) throw new IOException("无法读取这个文件来源");
         String name = nameOf(uri);
         String format = extension(name);
-        if (reuse && format.isEmpty()) {
-            format = formatForMime(mime == null ? resolver.getType(uri) : mime);
-            if (!format.isEmpty()) name += "." + format;
+        if ("equb".equals(format)) format = "epub";
+        if (!BOOKS.contains(format)) {
+            String detected = formatForMime(mime == null ? resolver.getType(uri) : mime);
+            if ("epub".equals(detected) || (reuse && format.isEmpty() && !detected.isEmpty())) {
+                format = detected;
+                if (extension(name).isEmpty()) name += "." + format;
+            }
         }
         if (!BOOKS.contains(format)) throw new IOException("暂不支持此格式，或文件名缺少扩展名");
         // A repeat open must succeed even when there is no space for another copy.
@@ -282,7 +287,8 @@ final class Library {
             case "application/x-rar-compressed": return "rar";
             case "application/x-7z-compressed": return "7z";
             case "application/pdf": return "pdf";
-            case "application/epub+zip": return "epub";
+            case "application/epub+zip":
+            case "application/x-epub+zip": return "epub";
             case "application/x-mobipocket-ebook": return "mobi";
             case "application/vnd.amazon.ebook": return "azw3";
             case "text/plain": return "txt";
@@ -444,7 +450,10 @@ final class Library {
                     if (count == -1) break;
                     offset += count;
                 }
-                items.put(new JSONObject(new String(bytes, 0, offset, StandardCharsets.UTF_8)));
+                JSONObject book = new JSONObject(new String(bytes, 0, offset, StandardCharsets.UTF_8));
+                if (new File(dir, "cover.jpg").isFile()) book.put("cover", "image");
+                else if (new File(dir, "cover.none").isFile()) book.put("cover", "none");
+                items.put(book);
             } catch (IOException | JSONException ignored) {
                 // A damaged item must not prevent the rest of the shelf from opening.
             }
@@ -452,8 +461,35 @@ final class Library {
         return items.toString();
     }
 
+    boolean saveCover(String id, String base64) {
+        if (id == null || !ID.matcher(id).matches()
+                || (base64 != null && base64.length() > MAX_COVER_BASE64)) return false;
+        File dir = new File(root, id);
+        synchronized (PUBLISH_LOCK) {
+            if (closed || !new File(dir, "book.json").isFile()) return false;
+            File cover = new File(dir, "cover.jpg");
+            if (cover.isFile()) return true;
+            File temp = new File(dir, "cover.tmp");
+            try {
+                if (base64 == null) {
+                    new File(dir, "cover.none").createNewFile();
+                } else {
+                    byte[] jpeg = Base64.decode(base64, Base64.NO_WRAP);
+                    if (jpeg.length < 4 || (jpeg[0] & 255) != 255 || (jpeg[1] & 255) != 216) return false;
+                    Files.write(temp.toPath(), jpeg);
+                    Files.move(temp.toPath(), cover.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                }
+                return true;
+            } catch (IOException | IllegalArgumentException error) {
+                return false;
+            } finally {
+                temp.delete();
+            }
+        }
+    }
+
     File file(String id, String name) throws IOException {
-        if (!ID.matcher(id).matches() || !name.matches("content|[0-9]{1,4}\\.(jpg|jpeg|png|webp|gif|avif)")) {
+        if (!ID.matcher(id).matches() || !name.matches("content|cover\\.jpg|[0-9]{1,4}\\.(jpg|jpeg|png|webp|gif|avif)")) {
             throw new IOException("Unknown book resource");
         }
         File file = new File(new File(root, id), name);

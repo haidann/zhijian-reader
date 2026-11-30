@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from struct import pack, pack_into
+from urllib.parse import quote
 import subprocess
 import sys
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -172,7 +173,9 @@ opf = """<?xml version="1.0" encoding="UTF-8"?>
 <dc:title>樣本小說</dc:title><dc:language>zh-TW</dc:language><meta property="dcterms:modified">2026-11-28T00:00:00Z</meta></metadata>
 <manifest><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
 <item id="content" href="chapter.xhtml" media-type="application/xhtml+xml"/>
-<item id="image" href="image.png" media-type="image/png"/></manifest><spine><itemref idref="content"/></spine></package>"""
+<item id="image" href="image.png" media-type="image/png"/>
+<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>
+<spine><itemref idref="content"/></spine></package>"""
 nav = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目錄</title></head>
 <body><nav epub:type="toc"><h1>目錄</h1><ol><li><a href="chapter.xhtml#chapter">第一章 山路</a></li></ol></nav></body></html>"""
 chapter = """<?xml version="1.0" encoding="UTF-8"?>
@@ -185,3 +188,41 @@ with ZipFile(output / "樣本小說.epub", "w", ZIP_DEFLATED) as archive:
     archive.writestr("OEBPS/nav.xhtml", nav)
     archive.writestr("OEBPS/chapter.xhtml", chapter)
     archive.writestr("OEBPS/image.png", files["2.png"])
+    archive.writestr("OEBPS/cover.png", files["10.png"])
+
+legacy_container = xml_root.replace('OEBPS/book.opf', quote('電子 書/小說.opf'))
+legacy_opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:zhijian:legacy</dc:identifier>
+<dc:title>舊版小說</dc:title><dc:language>zh-TW</dc:language><meta name="cover" content="cover-page"/></metadata>
+<manifest><item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>
+<item id="cover-image" href="art/forest.png" media-type="image/png"/>
+<item id="ch1" href="chapter%20one.xhtml" media-type="application/xhtml+xml"/>
+<item id="ch2" href="chapter-two.xhtml" media-type="application/xhtml+xml"/>
+</manifest><spine toc="nav"><itemref idref="cover-page" linear="no"/><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+<guide><reference type="cover" title="封面" href="cover.xhtml"/></guide></package>"""
+legacy_cover = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面</title></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 62 95">
+<image width="62" height="95" xlink:href="art/forest.png"/></svg></body></html>"""
+legacy_ncx = """<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="urn:zhijian:legacy"/></head>
+<docTitle><text>舊版小說</text></docTitle><navMap>
+<navPoint id="one" playOrder="1"><navLabel><text>第一章 夜雨</text></navLabel><content src="chapter%20one.xhtml#one"/></navPoint>
+<navPoint id="two" playOrder="2"><navLabel><text>第二章 晴天</text></navLabel><content src="chapter-two.xhtml#two"/></navPoint>
+</navMap></ncx>"""
+legacy_one = """<?xml version="1.0" encoding="UTF-16"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>夜雨</title></head><body>
+<h1 id="one">第一章 夜雨</h1><p>雨滴落在老車站的屋頂上。站長把一本舊書放到窗邊。</p></body></html>"""
+legacy_two = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>晴天</title></head><body>
+<h1 id="two">第二章 晴天</h1><p>列車駛過河谷，窗外的野花開了。</p></body></html>"""
+with ZipFile(output / "旧版带封面.epub", "w", ZIP_DEFLATED) as archive:
+    archive.writestr("mimetype", "application/epub+zip", compress_type=ZIP_STORED)
+    archive.writestr("META-INF/container.xml", legacy_container)
+    archive.writestr("電子 書/小說.opf", legacy_opf)
+    archive.writestr("電子 書/toc.ncx", legacy_ncx)
+    archive.writestr("電子 書/cover.xhtml", legacy_cover)
+    archive.writestr("電子 書/art/forest.png", files["1.png"])
+    archive.writestr("電子 書/chapter one.xhtml", legacy_one.encode("utf-16"))
+    archive.writestr("電子 書/chapter-two.xhtml", legacy_two)
+(output / "EPUB后缀兼容.equb").write_bytes((output / "旧版带封面.epub").read_bytes())

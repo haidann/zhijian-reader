@@ -77,7 +77,7 @@ export class Reader {
                 ? engine.sections.map((_, index) => ({ index, label:'第 ' + (index + 1) + ' 节' }))
                 : [];
             if (engine.title) byId('reader-title').textContent = convert(engine.title, prefs.script);
-            await this.show(position.index ?? 0, position.ratio ?? 0);
+            await this.show(position.index ?? engine.startIndex ?? 0, position.ratio ?? 0);
         } catch (error) {
             if (this.session === session) this.failure(error, '无法打开这本书。请检查文件格式、密码或完整性。');
         }

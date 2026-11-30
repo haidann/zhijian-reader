@@ -1,9 +1,11 @@
-import { COMICS, NOVELS, bookTitle, extension, labelFormat, nodeWithText, openComic, openNovel } from './formats.js';
+import { COMICS, NOVELS, bookFormat, bookTitle, labelFormat, nodeWithText, openComic, openNovel } from './formats.js';
 import { Reader, convert } from './reader.js';
 import { appearance, defaultColor, validColor } from './appearance.js';
+import { shelfCovers } from './shelf-covers.js';
 
 const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
+const covers = shelfCovers(element('library'), bridge, getSource);
 const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
     layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto',
@@ -104,6 +106,7 @@ function displayShelf() {
     element('shelf-count').textContent = items.length + ' 本藏书';
     const books = visibleItems(items);
     const list = element('books');
+    covers.reset();
     list.replaceChildren();
     for (const item of books) {
         const row = document.createElement('li');
@@ -111,7 +114,7 @@ function displayShelf() {
         open.type = 'button';
         open.className = 'book-row';
         const title = bookTitle(item);
-        const cover = nodeWithText('span', labelFormat(item));
+        const cover = nodeWithText('span', Array.from(title.trim()).slice(0, 2).join('') || labelFormat(item));
         cover.className = 'book-cover' + (isShelfNovel(item) ? '' : ' comic');
         cover.setAttribute('aria-hidden', 'true');
         const text = document.createElement('span');
@@ -135,6 +138,7 @@ function displayShelf() {
         });
         row.append(open, more);
         list.append(row);
+        covers.observe(item, cover);
     }
     element('empty').hidden = books.length !== 0;
     element('empty-title').textContent = items.length ? '没有匹配的书籍' : '书架空着';
@@ -398,7 +402,7 @@ element('browser-files').onchange = event => {
     const imported = [];
     const failures = [];
     for (const file of event.target.files) {
-        const format = extension(file.name);
+        const format = bookFormat(file.name);
         if (!NOVELS.has(format) && !COMICS.has(format)) {
             failures.push('无法识别 ' + file.name);
             continue;
@@ -416,6 +420,7 @@ element('remove-book').addEventListener('close', event => {
     if (event.target.returnValue !== 'remove' || !item) return;
     const removed = bridge ? bridge.deleteBook(item.id) : preview.delete(item.id);
     if (!removed) return toast('移除失败');
+    covers.remove(item.id);
     delete locations[item.id];
     refreshLocalLibrary();
     saveLocations();

@@ -616,8 +616,7 @@ class Encryption {
             if (!this.#decoders.has(algorithm)) {
                 const algo = this.#algorithms[algorithm]
                 if (!algo) {
-                    console.warn('Unknown encryption algorithm')
-                    continue
+                    throw new Error('此 EPUB 受 DRM 或其他加密保护，无法离线阅读。')
                 }
                 const key = await algo.key(opf)
                 this.#decoders.set(algorithm, blob => algo.decode(key, blob))
@@ -952,10 +951,10 @@ ${doc.querySelector('parsererror').innerText}`)
         const $container = await this.#loadXML('META-INF/container.xml')
         if (!$container) throw new Error('Failed to load container file')
 
-        const opfs = Array.from(
-            $container.getElementsByTagNameNS(NS.CONTAINER, 'rootfile'),
-            getAttributes('full-path', 'media-type'))
-            .filter(file => file.mediaType === 'application/oebps-package+xml')
+        const { $$$ } = childGetter($container, NS.CONTAINER)
+        const opfs = $$$($container, 'rootfile')
+            .map(getAttributes('full-path', 'media-type'))
+            .filter(file => file.fullPath && (!file.mediaType || file.mediaType === 'application/oebps-package+xml'))
 
         if (!opfs.length) throw new Error('No package document defined in container')
         const opfPath = opfs[0].fullPath
@@ -1023,15 +1022,16 @@ ${doc.querySelector('parsererror').innerText}`)
         this.rendition = rendition
         this.media = media
         this.dir = this.resources.pageProgressionDirection
+        const optionalXML = uri => this.#loadXML(uri).catch(() => null)
         const displayOptions = getDisplayOptions(
-            await this.#loadXML('META-INF/com.apple.ibooks.display-options.xml')
-            ?? await this.#loadXML('META-INF/com.kobobooks.display-options.xml'))
+            await optionalXML('META-INF/com.apple.ibooks.display-options.xml')
+            ?? await optionalXML('META-INF/com.kobobooks.display-options.xml'))
         if (displayOptions) {
             if (displayOptions.fixedLayout === 'true')
                 this.rendition.layout ??= 'pre-paginated'
-            if (displayOptions.openToSpread === 'false') this.sections
-                .find(section => section.linear !== 'no').pageSpread ??=
-                    this.dir === 'rtl' ? 'left' : 'right'
+            const first = this.sections.find(section => section.linear !== 'no')
+            if (first && displayOptions.openToSpread === 'false')
+                first.pageSpread ??= this.dir === 'rtl' ? 'left' : 'right'
         }
         return this
     }
@@ -1047,9 +1047,9 @@ ${doc.querySelector('parsererror').innerText}`)
     }
     resolveHref(href) {
         const [path, hash] = href.split('#')
-        const item = this.resources.getItemByHref(decodeURI(path))
+        const item = this.resources.getItemByHref(path) ?? this.resources.getItemByHref(decodeURI(path))
         if (!item) return null
-        const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
+        const index = this.sections.findIndex(section => section.id === item.href)
         const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
         return { index, anchor }
     }

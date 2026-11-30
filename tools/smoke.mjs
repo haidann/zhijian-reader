@@ -105,8 +105,16 @@ try {
     await page.locator('#back').click();
     console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume and night theme');
 
-    const inputs = (await readdir(fixtures)).filter(name => /\.(txt|epub|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
+    const inputs = (await readdir(fixtures)).filter(name => /\.(txt|epub|equb|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
     await page.locator('#browser-files').setInputFiles(inputs.map(name => resolve(fixtures, name)));
+    const rowFor = title => page.locator('.book-row').filter({ hasText:title });
+    for (const [title, width] of [['樣本小說', 82], ['旧版带封面', 62], ['ZIP排序', 62], ['comic-kf8', 75]]) {
+        const row = rowFor(title);
+        await row.scrollIntoViewIfNeeded();
+        const cover = row.locator('.book-cover img');
+        await cover.waitFor();
+        assert.equal(await cover.evaluate(image => image.naturalWidth), width);
+    }
     for (const [name, text] of [['简体测试', '简体小说'], ['繁體測試', '图书'], ['樣本小說', '电子书']]) {
         await page.getByRole('button', { name:new RegExp(name) }).filter({ has:page.locator('strong') }).click();
         await expectText('.novel', text);
@@ -119,6 +127,18 @@ try {
         await page.locator('#back').click();
     }
     console.log('PASS file picker, TXT UTF-8/GBK, EPUB import and Traditional to Simplified');
+    for (const name of ['旧版带封面', 'EPUB后缀兼容']) {
+        await rowFor(name).click();
+        await expectText('.novel', '雨滴落在老车站的屋顶上');
+        await page.locator('#toc').click();
+        await page.locator('#contents-list').getByRole('button', { name:'第二章 晴天' }).click();
+        await expectText('.novel', '列车驶过河谷');
+        await page.locator('#back').click();
+        await rowFor(name).click();
+        await expectText('.novel', '列车驶过河谷');
+        await page.locator('#back').click();
+    }
+    console.log('PASS shelf thumbnails for EPUB 2/3, CBZ, KF8 and EPUB path/UTF-16 compatibility, TOC and resume');
     for (const filename of inputs.filter(name => name.startsWith('sample-'))) {
         const title = filename.replace(/\.[^.]+$/, '');
         await page.getByRole('button', { name:new RegExp(title) }).filter({ has:page.locator('strong') }).click();
