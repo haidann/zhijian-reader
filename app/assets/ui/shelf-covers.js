@@ -55,7 +55,7 @@ export function shelfCovers(shelf, bridge, getSource) {
             while (pending.size) {
                 const [id, item] = pending.entries().next().value;
                 pending.delete(id);
-                if (!placeholders.get(id)?.isConnected || memo.has(id) || shelf.hidden) continue;
+                if (![...(placeholders.get(id) || [])].some(node => node.isConnected) || memo.has(id) || shelf.hidden) continue;
                 try {
                     const cover = await readCover(item, () => getSource(item));
                     if (removed.has(id)) continue;
@@ -63,8 +63,7 @@ export function shelfCovers(shelf, bridge, getSource) {
                         const saved = bridge?.saveCover?.(id, await jpegBase64(cover));
                         const url = saved ? coverPath(id) : URL.createObjectURL(cover);
                         memo.set(id, url);
-                        const placeholder = placeholders.get(id);
-                        if (placeholder) showImage(placeholder, url);
+                        placeholders.get(id)?.forEach(placeholder => showImage(placeholder, url));
                     } else {
                         bridge?.saveCover?.(id, null);
                         memo.set(id, null);
@@ -96,7 +95,8 @@ export function shelfCovers(shelf, bridge, getSource) {
             pending.clear();
         },
         observe(item, placeholder) {
-            placeholders.set(item.id, placeholder);
+            if (!placeholders.has(item.id)) placeholders.set(item.id, new Set());
+            placeholders.get(item.id).add(placeholder);
             const url = item.cover === 'image' ? coverPath(item.id) : memo.get(item.id);
             if (url) showImage(placeholder, url);
             else if (item.cover !== 'none' && item.format !== 'txt' && !memo.has(item.id)) {

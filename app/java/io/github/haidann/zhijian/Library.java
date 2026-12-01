@@ -23,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -48,6 +50,7 @@ final class Library {
     private static final long MAX_BYTES = 350L * 1024 * 1024;
     private static final long MAX_IMAGE_BYTES = 36L * 1024 * 1024;
     private static final long MAX_METADATA_BYTES = 4L * 1024 * 1024;
+    private static final BooleanSupplier NEVER_CANCELLED = () -> false;
     private static final int MAX_COVER_BASE64 = 220000;
     private static final int MAX_IMAGES = 4000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
@@ -271,15 +274,28 @@ final class Library {
         return path == null ? "未命名" : path.substring(path.lastIndexOf('/') + 1);
     }
 
+    String displayName(Uri uri, boolean folder) {
+        try {
+            return nameOf(folder ? DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)) : uri);
+        } catch (RuntimeException error) {
+            return folder ? "所选目录" : "所选文件";
+        }
+    }
+
     JSONObject importFile(Uri uri) throws Exception {
-        return importFile(uri, null, false);
+        return importFile(uri, NEVER_CANCELLED);
+    }
+
+    JSONObject importFile(Uri uri, BooleanSupplier cancelled) throws Exception {
+        return importFile(uri, null, false, cancelled);
     }
 
     JSONObject openFile(Uri uri, String mime) throws Exception {
-        return importFile(uri, mime, true);
+        return importFile(uri, mime, true, NEVER_CANCELLED);
     }
 
-    private JSONObject importFile(Uri uri, String mime, boolean reuse) throws Exception {
+    private JSONObject importFile(Uri uri, String mime, boolean reuse, BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         if (!"content".equals(uri.getScheme())) throw new IOException("无法读取这个文件来源");
         String name = nameOf(uri);
         String format = extension(name);
@@ -303,10 +319,11 @@ final class Library {
         try {
             File content = new File(staging, "content");
             MessageDigest digest = newDigest();
-            long size = copy(uri, content, MAX_BYTES, "txt".equals(format), digest);
+            long size = copy(uri, content, MAX_BYTES, "txt".equals(format), digest, cancelled);
             JSONObject book = metadata(id, name, format, size);
             book.put("contentSha256", digestHex(digest));
             synchronized (PUBLISH_LOCK) {
+                checkCancelled(cancelled);
                 if (closed) throw new IOException("导入已中断");
                 if (reuse) {
                     JSONObject existing = matchingDigest(book);
@@ -512,18 +529,20 @@ final class Library {
         }
     }
 
-    JSONObject importFolder(Uri tree) throws Exception {
+    JSONObject importFolder(Uri tree, BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         String treeId = DocumentsContract.getTreeDocumentId(tree);
         Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, treeId);
         String id = UUID.randomUUID().toString();
         File staging = newStaging(id);
         try {
             JSONArray images = new JSONArray();
-            long size = collectImages(tree, treeId, "", staging, images, 0, MAX_BYTES);
+            long size = collectImages(tree, treeId, "", staging, images, 0, MAX_BYTES, cancelled);
             if (images.length() == 0) throw new IOException("目录里没有可读取的漫画图片");
             JSONObject book = metadata(id, nameOf(document), "folder", size);
             book.put("pages", images);
             synchronized (PUBLISH_LOCK) {
+                checkCancelled(cancelled);
                 if (closed) throw new IOException("导入已中断");
                 publish(staging, book);
             }
@@ -534,7 +553,7 @@ final class Library {
     }
 
     private long collectImages(Uri tree, String parent, String prefix, File target,
-            JSONArray images, int depth, long remaining) throws Exception {
+            JSONArray images, int depth, long remaining, BooleanSupplier cancelled) throws Exception {
         if (depth > 16) throw new IOException("目录层级过深");
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
@@ -543,6 +562,7 @@ final class Library {
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             if (cursor == null) throw new IOException("无法访问这个目录");
             while (cursor.moveToNext()) {
+                checkCancelled(cancelled);
                 String child = cursor.getString(0);
                 String name = cursor.getString(1);
                 if (name == null || name.startsWith(".")) continue;
@@ -550,12 +570,12 @@ final class Library {
                 String format = extension(name);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     copied += collectImages(tree, child, prefix + name + "/", target, images,
-                            depth + 1, remaining - copied);
+                            depth + 1, remaining - copied, cancelled);
                 } else if (IMAGES.contains(format)) {
                     if (images.length() >= MAX_IMAGES) throw new IOException("图片数量超过 4000 张");
                     String stored = images.length() + "." + format;
                     Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child);
-                    copied += copy(source, new File(target, stored), Math.min(MAX_IMAGE_BYTES, remaining - copied), false, null);
+                    copied += copy(source, new File(target, stored), Math.min(MAX_IMAGE_BYTES, remaining - copied), false, null, cancelled);
                     images.put(new JSONObject().put("file", stored).put("path", prefix + name));
                 }
             }
@@ -603,19 +623,26 @@ final class Library {
         }
     }
 
-    private long copy(Uri uri, File target, long limit, boolean allowEmpty, MessageDigest digest) throws IOException {
+    private static void checkCancelled(BooleanSupplier cancelled) throws InterruptedIOException {
+        if (cancelled.getAsBoolean()) throw new InterruptedIOException("已取消导入");
+    }
+
+    private long copy(Uri uri, File target, long limit, boolean allowEmpty, MessageDigest digest,
+            BooleanSupplier cancelled) throws IOException {
         long size = 0;
         try (InputStream in = resolver.openInputStream(uri); FileOutputStream out = new FileOutputStream(target)) {
             if (in == null) throw new IOException("文件已移动或无法读取");
             byte[] buffer = new byte[65536];
             int count;
             while ((count = in.read(buffer)) != -1) {
+                checkCancelled(cancelled);
                 size += count;
                 if (size > limit) throw new IOException("文件超出当前可导入容量（"
                         + String.format(Locale.ROOT, "%.1f", Math.max(0, limit) / 1048576.0) + " MB）");
                 out.write(buffer, 0, count);
                 if (digest != null) digest.update(buffer, 0, count);
             }
+            checkCancelled(cancelled);
             if (!allowEmpty && size == 0) throw new IOException("文件为空");
             out.getFD().sync();
         }

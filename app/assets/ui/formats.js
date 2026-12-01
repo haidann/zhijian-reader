@@ -121,7 +121,9 @@ function splitTxt(text) {
     let paragraphs = [];
     let size = 0;
     const push = () => {
-        if (heading || paragraphs.length) chapters.push({ title: heading || '正文 ' + (chapters.length + 1), heading, paragraphs });
+        if (heading || paragraphs.length) chapters.push({
+            title:heading || '正文 ' + (chapters.length + 1), heading, paragraphs, size:size + heading.length,
+        });
         heading = '';
         paragraphs = [];
         size = 0;

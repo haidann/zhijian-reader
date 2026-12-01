@@ -21,6 +21,7 @@
                 <div><h2 id="shelf-label">我的书架</h2><p id="shelf-count">0 本藏书</p></div>
                 <button class="primary" id="import-files" type="button"><span aria-hidden="true">＋</span> 导入</button>
             </div>
+            <section id="resume-reading" hidden></section>
             <div class="shelf-tools">
                 <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="搜索书名" aria-label="搜索书名"></label>
                 <button class="secondary" id="import-folder" type="button">图片目录</button>
@@ -30,7 +31,23 @@
                 <button data-category="novel" aria-pressed="false" type="button">小说</button>
                 <button data-category="comic" aria-pressed="false" type="button">漫画及 PDF</button>
             </nav>
-            <p class="import-status" id="import-status" role="status" hidden></p>
+            <div class="shelf-options" id="shelf-options" hidden>
+                <select id="shelf-order" aria-label="书架排序">
+                    <option value="recent">最近阅读</option>
+                    <option value="title">书名</option>
+                    <option value="added">导入时间</option>
+                </select>
+                <div class="segmented" role="group" aria-label="书架显示方式">
+                    <button type="button" data-view="list" aria-pressed="true">列表</button>
+                    <button type="button" data-view="grid" aria-pressed="false">网格</button>
+                </div>
+            </div>
+            <section class="import-panel" id="import-panel" aria-label="导入进度" hidden>
+                <div class="import-summary"><p class="import-status" id="import-status" role="status"></p>
+                    <button class="quiet" id="cancel-import" type="button" hidden>取消</button></div>
+                <progress id="import-progress" aria-label="导入进度" hidden></progress>
+                <details id="import-errors" hidden><summary id="import-error-count"></summary><ul id="import-error-list"></ul></details>
+            </section>
             <ul id="books" class="shelf-list"></ul>
             <section class="empty" id="empty">
                 <span class="empty-book" aria-hidden="true"></span>
@@ -50,37 +67,49 @@
         </header>
         <div class="reading-area">
             <div id="surface" tabindex="0" aria-label="书籍内容"></div>
+            <div class="comic-dimmer" aria-hidden="true"></div>
             <p id="reader-message" role="status" hidden></p>
         </div>
         <footer class="reader-footer" id="reader-controls">
-            <div class="progress-line" aria-hidden="true"><span id="progress-line"></span></div>
+            <div class="seek-bar">
+                <output id="seek-preview" for="reader-seek" hidden></output>
+                <input id="reader-seek" type="range" min="0" max="1000" value="0" aria-label="阅读进度" disabled>
+            </div>
             <div class="reader-buttons">
                 <button id="previous" type="button">‹ 上一页</button>
-                <button id="bookmark" class="quiet" type="button" aria-label="添加书签">＋书签</button>
+                <button id="bookmark" class="quiet" type="button" aria-pressed="false" aria-label="添加书签">＋书签</button>
                 <span id="progress" aria-live="off"></span>
                 <button id="next" type="button">下一页 ›</button>
             </div>
         </footer>
     </section>
 
-    <dialog id="settings">
-        <div class="dialog-heading"><h2>设置</h2><button class="quiet" data-close="settings" type="button">完成</button></div>
-        <fieldset><legend>界面颜色</legend><div class="palette-options" id="palette-options">
+    <dialog id="settings" aria-labelledby="settings-title">
+        <div class="dialog-heading"><h2 id="settings-title">设置</h2><button class="quiet" data-close="settings" type="button" autofocus>完成</button></div>
+        <div class="segmented settings-tabs" id="settings-tabs" role="group" aria-label="设置分类">
+            <button type="button" data-settings-tab="general" aria-pressed="true">通用</button>
+            <button type="button" data-settings-tab="reading" aria-pressed="false">阅读默认</button>
+        </div>
+        <fieldset data-for="general"><legend>界面颜色</legend><div class="palette-options" id="palette-options">
             <button type="button" data-setting="palette" data-value="ocean"><span class="swatch ocean" aria-hidden="true"></span>海盐蓝</button>
             <button type="button" data-setting="palette" data-value="iris"><span class="swatch iris" aria-hidden="true"></span>鸢尾紫</button>
             <button type="button" data-setting="palette" data-value="pine"><span class="swatch pine" aria-hidden="true"></span>松针绿</button>
             <button type="button" data-setting="palette" data-value="clay"><span class="swatch clay" aria-hidden="true"></span>暖陶红</button>
             <label class="custom-swatch"><input type="color" id="custom-color" aria-label="自定义界面颜色" value="#375abc">自选颜色</label>
         </div></fieldset>
-        <fieldset><legend>阅读背景</legend><div class="choices">
+        <fieldset data-for="reading"><legend>阅读背景</legend><div class="choices">
             <button data-setting="theme" data-value="day" type="button">日间</button>
             <button data-setting="theme" data-value="paper" type="button">纸色</button>
             <button data-setting="theme" data-value="night" type="button">夜间</button>
         </div></fieldset>
-        <fieldset><legend>导入 MOBI 漫画</legend><div class="choices">
+        <fieldset data-for="general"><legend>导入 MOBI 漫画</legend><div class="choices">
             <button data-setting="mobiImport" data-value="original" type="button">保留 MOBI</button>
             <button data-setting="mobiImport" data-value="convert" type="button">转换为 CBZ</button>
         </div></fieldset>
+        <fieldset data-for="novel"><legend>文字大小与行距</legend>
+            <label class="slider">字号 <input type="range" id="font-size" min="15" max="34" step="1"><output for="font-size"></output></label>
+            <label class="slider">行距 <input type="range" id="line-spacing" min="1.4" max="2.4" step=".1"><output for="line-spacing"></output></label>
+        </fieldset>
         <fieldset data-for="novel"><legend>小说排版</legend><div class="choices">
             <button data-setting="layout" data-value="horizontal" type="button">横排</button>
             <button data-setting="layout" data-value="vertical" type="button">直排 · 右起</button>
@@ -97,10 +126,6 @@
             <button data-setting="encoding" data-value="gb18030" type="button">GBK</button>
             <button data-setting="encoding" data-value="big5" type="button">Big5</button>
         </div></fieldset>
-        <fieldset data-for="novel"><legend>文字大小与行距</legend>
-            <label class="slider">字号 <input type="range" id="font-size" min="15" max="34" step="1"><output for="font-size"></output></label>
-            <label class="slider">行距 <input type="range" id="line-spacing" min="1.4" max="2.4" step=".1"><output for="line-spacing"></output></label>
-        </fieldset>
         <fieldset data-for="comic"><legend>漫画阅读方向</legend><div class="choices">
             <button data-setting="comic" data-value="auto" type="button">随书方向</button>
             <button data-setting="comic" data-value="ltr" type="button">左到右</button>
@@ -113,15 +138,27 @@
             <button data-setting="upscale" data-value="off" type="button">原图</button>
             <button data-setting="upscale" data-value="anime4k" type="button">轻量超分</button>
         </div></fieldset>
-        <p class="settings-version" id="release-version">纸间 v0.2.7</p>
+        <fieldset data-for="comic"><legend>夜间漫画压暗</legend>
+            <label class="slider">强度 <input type="range" id="comic-dim" min="0" max="60" step="5"><output for="comic-dim"></output></label>
+        </fieldset>
+        <fieldset data-for="reading"><legend>阅读操作</legend><div class="settings-switches">
+            <label>隐藏系统栏 <input type="checkbox" data-toggle="fullscreen"></label>
+            <label>阅读时常亮 <input type="checkbox" data-toggle="keepAwake"></label>
+            <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
+        </div></fieldset>
+        <p class="dialog-toast" role="status" hidden></p>
+        <p class="settings-version" id="release-version">纸间 v0.2.8</p>
     </dialog>
 
-    <dialog id="contents">
-        <div class="dialog-heading"><h2 id="contents-title">目录</h2><button class="quiet" data-close="contents" type="button">完成</button></div>
+    <dialog id="contents" class="bottom-sheet" aria-labelledby="contents-title">
+        <div class="dialog-heading"><h2 id="contents-title">目录</h2><button class="quiet" data-close="contents" type="button" autofocus>完成</button></div>
+        <label class="search" id="contents-search-box"><span aria-hidden="true">⌕</span><input type="search" id="contents-search" placeholder="搜索章节" aria-label="搜索章节"></label>
         <form id="jump-form" hidden><label>跳到第 <input id="jump-page" type="number" required min="1" inputmode="numeric"> 页</label><button class="secondary" type="submit">跳转</button></form>
         <div id="contents-list"></div>
+        <p class="muted" id="contents-empty" hidden>没有匹配的章节</p>
         <h3 id="bookmarks-heading">书签</h3>
         <div id="bookmarks-list"></div>
+        <p class="dialog-toast" role="status" hidden></p>
     </dialog>
     <dialog id="remove-book">
         <form method="dialog">

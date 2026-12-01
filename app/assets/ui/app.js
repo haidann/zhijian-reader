@@ -10,7 +10,8 @@ const covers = shelfCovers(element('library'), bridge, getSource);
 const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
     layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto',
-    mobiImport:'original', upscale:'anime4k' };
+    mobiImport:'original', upscale:'anime4k', comicDim:25, fullscreen:true, keepAwake:true, volumeFlip:false,
+    shelfOrder:'recent', shelfView:null };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
 const LOCATION_LIMIT = 512 * 1024;
@@ -58,6 +59,11 @@ let pendingRemoval;
 let externalOpen = 0;
 let controlsTimer;
 let tapTimer;
+let toastNode;
+let settingsTab = 'general';
+let outline = [];
+let importBatch;
+let typographyPreview;
 
 function showReaderControls() {
     element('reader').classList.remove('controls-hidden');
@@ -66,10 +72,23 @@ function showReaderControls() {
 
 function scheduleControls() {
     clearTimeout(controlsTimer);
-    if (!active || reader.isNovel || document.querySelector('dialog[open]')) return;
+    if (!active || document.querySelector('dialog[open]') || element('reader').classList.contains('controls-hidden')) return;
     controlsTimer = setTimeout(() => {
+        if (reader.seeking) return scheduleControls();
         if (active && !document.querySelector('dialog[open]')) element('reader').classList.add('controls-hidden');
-    }, 5000);
+    }, 3000);
+}
+
+function openDialog(id) {
+    const dialog = element(id);
+    if (active) showReaderControls();
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    clearTimeout(controlsTimer);
+}
+
+function syncReaderMode() {
+    bridge?.setReading?.(Boolean(active), prefs.fullscreen, prefs.keepAwake, prefs.volumeFlip);
 }
 
 function saveLocations() {
@@ -95,12 +114,14 @@ function saveLocations() {
 window.addEventListener('pagehide', saveLocations);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocations(); });
 
-const reader = new Reader((book, position, novel) => {
+const reader = new Reader((book, position, novel, fraction) => {
     const record = locations[book.id] || (locations[book.id] = {});
     const changedPage = record.position?.index !== position.index;
     record.position = position;
     record.novel = novel;
+    record.fraction = fraction;
     record.lastRead = Date.now();
+    updateBookmarkButton();
     if (changedPage || Date.now() - lastSave > 750) saveLocations();
     else {
         clearTimeout(saveTimer);
@@ -115,7 +136,9 @@ const reader = new Reader((book, position, novel) => {
 
 function toast(text) {
     clearTimeout(toastTimer);
-    const node = element('toast');
+    if (toastNode) toastNode.hidden = true;
+    const node = document.querySelector('dialog[open] .dialog-toast') || element('toast');
+    toastNode = node;
     node.textContent = text;
     node.hidden = false;
     toastTimer = setTimeout(() => { node.hidden = true; }, 3400);
@@ -130,20 +153,72 @@ function refreshLocalLibrary() {
     }
 }
 
-function sizeLabel(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+const isShelfNovel = item => locations[item.id]?.novel ?? NOVELS.has(item.format);
+const byTitle = new Intl.Collator('zh-Hans', { numeric:true, sensitivity:'base' });
+const addedDate = new Intl.DateTimeFormat('zh-CN', { year:'numeric', month:'short', day:'numeric' });
+const shortAddedDate = new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric' });
+
+function readingLabel(item, compact = false) {
+    const record = locations[item.id];
+    if (Number.isFinite(record?.fraction)) return '已读 ' + Math.floor(record.fraction * 100) + '%';
+    if (record?.position) return '读到第 ' + (record.position.index + 1) + (isShelfNovel(item) ? ' 节' : ' 页');
+    if (!(item.added > 0)) return '';
+    return compact ? shortAddedDate.format(item.added) : addedDate.format(item.added) + ' 导入';
 }
 
-const isShelfNovel = item => locations[item.id]?.novel ?? NOVELS.has(item.format);
+function bookCover(item) {
+    const cover = nodeWithText('span', Array.from(bookTitle(item).trim()).slice(0, 2).join('') || labelFormat(item));
+    cover.className = 'book-cover' + (isShelfNovel(item) ? '' : ' comic');
+    cover.setAttribute('aria-hidden', 'true');
+    if (!item.damaged) covers.observe(item, cover);
+    return cover;
+}
 
 function visibleItems(items) {
     const term = element('search').value.trim().toLocaleLowerCase();
     return items.filter(item => {
         const content = isShelfNovel(item) ? 'novel' : 'comic';
         return (category === 'all' || category === content) && bookTitle(item).toLocaleLowerCase().includes(term);
-    }).sort((a,b) => (locations[b.id]?.lastRead || b.added) - (locations[a.id]?.lastRead || a.added));
+    }).sort((a,b) => {
+        if (prefs.shelfOrder === 'title') return byTitle.compare(bookTitle(a), bookTitle(b));
+        if (prefs.shelfOrder === 'added') return b.added - a.added;
+        return (locations[b.id]?.lastRead || 0) - (locations[a.id]?.lastRead || 0) || b.added - a.added;
+    });
+}
+
+function displayResume(books) {
+    const container = element('resume-reading');
+    container.replaceChildren();
+    const last = books.reduce((recent, item) => {
+        const record = locations[item.id];
+        return !item.damaged && record?.position && record.lastRead > (locations[recent?.id]?.lastRead || 0) ? item : recent;
+    }, null);
+    container.hidden = !last || Boolean(element('search').value.trim());
+    if (container.hidden) return;
+    const card = document.createElement('button');
+    card.className = 'resume-card';
+    card.type = 'button';
+    const copy = document.createElement('span');
+    copy.className = 'resume-copy';
+    const label = nodeWithText('span', '继续阅读');
+    label.className = 'resume-label';
+    const title = nodeWithText('span', bookTitle(last));
+    title.className = 'resume-title';
+    copy.append(label, title, nodeWithText('small', readingLabel(last)));
+    const fraction = locations[last.id].fraction;
+    if (Number.isFinite(fraction)) {
+        const progress = document.createElement('progress');
+        progress.max = 1;
+        progress.value = fraction;
+        progress.setAttribute('aria-hidden', 'true');
+        copy.append(progress);
+    }
+    const arrow = nodeWithText('span', '›');
+    arrow.className = 'resume-arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    card.append(bookCover(last), copy, arrow);
+    card.onclick = () => openBook(last);
+    container.append(card);
 }
 
 function displayShelf() {
@@ -152,6 +227,13 @@ function displayShelf() {
     const books = visibleItems(items);
     const list = element('books');
     covers.reset();
+    displayResume(books);
+    const view = prefs.shelfView || (category === 'comic' ? 'grid' : 'list');
+    element('shelf-options').hidden = !items.length;
+    element('shelf-order').value = prefs.shelfOrder;
+    list.dataset.view = view;
+    for (const button of document.querySelectorAll('button[data-view]'))
+        button.setAttribute('aria-pressed', String(button.dataset.view === view));
     const fragment = document.createDocumentFragment();
     for (const item of books) {
         const row = document.createElement('li');
@@ -159,15 +241,11 @@ function displayShelf() {
         open.type = 'button';
         open.className = 'book-row';
         const title = bookTitle(item);
-        const cover = nodeWithText('span', Array.from(title.trim()).slice(0, 2).join('') || labelFormat(item));
-        cover.className = 'book-cover' + (isShelfNovel(item) ? '' : ' comic');
-        cover.setAttribute('aria-hidden', 'true');
+        const cover = bookCover(item);
         const text = document.createElement('span');
         text.className = 'book-copy';
-        const position = locations[item.id]?.position;
         text.append(nodeWithText('strong', title), nodeWithText('small', item.damaged ? '书库文件损坏，可以移除后重新导入' : [
-            labelFormat(item), sizeLabel(item.size),
-            position && (isShelfNovel(item) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
+            labelFormat(item), readingLabel(item, view === 'grid'),
         ].filter(Boolean).join(' · ')));
         open.append(cover, text);
         open.addEventListener('click', () => openBook(item));
@@ -179,11 +257,10 @@ function displayShelf() {
             pendingRemoval = item;
             element('remove-name').textContent = '《' + title + '》';
             element('remove-book').returnValue = '';
-            element('remove-book').showModal();
+            openDialog('remove-book');
         });
         row.append(open, more);
         fragment.append(row);
-        if (!item.damaged) covers.observe(item, cover);
     }
     list.replaceChildren(fragment);
     element('empty').hidden = books.length !== 0;
@@ -202,12 +279,17 @@ async function getSource(item) {
 
 async function openBook(item) {
     if (item.damaged) return toast('书库文件损坏，请重新导入。');
+    clearTimeout(tapTimer);
+    clearTimeout(controlsTimer);
     active = item;
-    bridge?.setReading?.(true);
+    syncReaderMode();
+    document.body.classList.add('reader-open');
     element('library').hidden = true;
     element('reader').hidden = false;
     applyAppearance();
-    element('reader').classList.remove('comic-reader', 'controls-hidden');
+    element('reader').classList.remove('controls-hidden');
+    element('reader').classList.toggle('comic-reader', !isShelfNovel(item));
+    element('seek-preview').hidden = true;
     await reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
     if (active !== item || !reader.engine) return;
     element('reader').classList.toggle('comic-reader', !reader.isNovel);
@@ -219,10 +301,11 @@ function backToShelf() {
     saveLocations();
     reader.close();
     active = null;
+    document.body.classList.remove('reader-open');
     clearTimeout(controlsTimer);
     clearTimeout(tapTimer);
     element('reader').classList.remove('comic-reader', 'controls-hidden');
-    bridge?.setReading?.(false);
+    syncReaderMode();
     element('reader').hidden = true;
     element('library').hidden = false;
     applyAppearance();
@@ -249,16 +332,26 @@ function applySettings() {
     const root = document.documentElement;
     root.style.setProperty('--reading-size', prefs.font + 'px');
     root.style.setProperty('--leading', prefs.leading);
+    root.style.setProperty('--comic-dim', prefs.theme === 'night' ? prefs.comicDim / 100 : 0);
     applyAppearance();
-    const isNovel = active && reader.isNovel;
+    const settings = element('settings');
+    settings.classList.toggle('bottom-sheet', Boolean(active));
+    element('settings-title').textContent = active ? '阅读设置' : '设置';
+    element('settings-tabs').hidden = Boolean(active);
+    element('release-version').hidden = Boolean(active) || settingsTab !== 'general';
+    for (const tab of document.querySelectorAll('[data-settings-tab]')) {
+        tab.setAttribute('aria-pressed', String(tab.dataset.settingsTab === settingsTab));
+    }
     for (const group of document.querySelectorAll('#settings fieldset[data-for]')) {
-        group.hidden = !active ? group.dataset.for === 'comic' || group.id === 'encoding-setting'
-            : group.dataset.for !== (isNovel ? 'novel' : 'comic');
+        const scope = group.dataset.for;
         if (group.id === 'encoding-setting') group.hidden = active?.format !== 'txt';
+        else if (active) group.hidden = scope !== 'reading' && scope !== (reader.isNovel ? 'novel' : 'comic');
+        else group.hidden = (scope === 'general') !== (settingsTab === 'general');
     }
     for (const choice of document.querySelectorAll('[data-setting]')) {
         choice.setAttribute('aria-pressed', String(prefs[choice.dataset.setting] === choice.dataset.value));
     }
+    for (const toggle of document.querySelectorAll('[data-toggle]')) toggle.checked = Boolean(prefs[toggle.dataset.toggle]);
     const custom = element('custom-color');
     custom.value = validColor(prefs.customColor) ? prefs.customColor : defaultColor;
     custom.parentElement.toggleAttribute('data-selected', prefs.palette === 'custom');
@@ -266,80 +359,210 @@ function applySettings() {
     element('font-size').nextElementSibling.textContent = prefs.font;
     element('line-spacing').value = prefs.leading;
     element('line-spacing').nextElementSibling.textContent = prefs.leading.toFixed(1);
+    element('comic-dim').value = prefs.comicDim;
+    element('comic-dim').nextElementSibling.textContent = prefs.comicDim + '%';
 }
 
-function updateSetting(key, value) {
+function updateSetting(key, value, position) {
     prefs = { ...prefs, [key]:value };
     applySettings();
-    reader.settings(prefs);
+    if (active && ['fullscreen','keepAwake','volumeFlip'].includes(key)) syncReaderMode();
+    reader.settings(prefs, position);
     if (!storeState(PREFS, JSON.stringify(prefs))) toast('本次设置已生效，设备暂时无法保存。');
 }
 
 function openSettings() {
+    settingsTab = 'general';
     applySettings();
-    element('settings').showModal();
+    openDialog('settings');
+}
+
+function renderContents() {
+    const list = element('contents-list');
+    const term = element('contents-search').value.trim().toLocaleLowerCase();
+    const fragment = document.createDocumentFragment();
+    for (const { item, label, current } of outline) {
+        if (term && !label.toLocaleLowerCase().includes(term)) continue;
+        const button = nodeWithText('button', label);
+        button.type = 'button';
+        if (current) button.setAttribute('aria-current', 'true');
+        button.style.paddingInlineStart = (10 + Math.min(item.level || 0, 5) * 11) + 'px';
+        button.onclick = () => {
+            element('contents').close();
+            reader.show(item.index, 0, item);
+        };
+        fragment.append(button);
+    }
+    element('contents-empty').hidden = !reader.isNovel || Boolean(fragment.childElementCount);
+    list.replaceChildren(fragment);
 }
 
 function contents() {
-    if (!reader.count) return;
+    if (!reader.count || !active) return;
     const novel = reader.isNovel;
-    const list = element('contents-list');
-    list.replaceChildren();
     element('contents-title').textContent = novel ? '目录' : '跳页';
+    element('contents-search-box').hidden = !novel;
+    element('contents-search').value = '';
     element('jump-form').hidden = novel;
-    if (novel) {
-        for (const item of reader.toc) {
-            const button = nodeWithText('button', convert(item.label, prefs.script));
-            button.type = 'button';
-            button.setAttribute('aria-current', String(item.index === reader.index));
-            button.style.paddingInlineStart = (10 + Math.min(item.level || 0, 5) * 11) + 'px';
-            button.addEventListener('click', () => {
-                element('contents').close();
-                reader.show(item.index, 0, item);
-            });
-            list.append(button);
-        }
-    } else {
+    const toc = novel ? reader.toc : [];
+    let current;
+    for (const item of toc) if (item.index <= reader.index && (!current || item.index > current.index)) current = item;
+    outline = toc.map(item => ({ item, label:convert(item.label, prefs.script), current:item === current }));
+    if (!novel) {
         const jump = element('jump-page');
         jump.max = reader.count;
         jump.value = reader.index + 1;
     }
+    renderContents();
+    renderBookmarks();
+    openDialog('contents');
+    requestAnimationFrame(() => {
+        if (element('contents').open) element('contents-list').querySelector('[aria-current="true"]')?.scrollIntoView({ block:'center' });
+    });
+}
+
+const bookmarksForActive = () => locations[active?.id]?.bookmarks || [];
+const samePosition = (a,b) => a.index === b.index && Math.abs(a.ratio - b.ratio) < .02;
+
+function updateBookmarkButton() {
+    const marked = Boolean(active && reader.count && bookmarksForActive().some(item => samePosition(item, reader.position())));
+    const button = element('bookmark');
+    button.setAttribute('aria-pressed', String(marked));
+    button.setAttribute('aria-label', marked ? '移除书签' : '添加书签');
+    button.textContent = marked ? '−书签' : '＋书签';
+}
+
+function renderBookmarks() {
     const bookmarks = element('bookmarks-list');
     bookmarks.replaceChildren();
-    const stored = locations[active.id]?.bookmarks ?? [];
+    const stored = bookmarksForActive();
     element('bookmarks-heading').hidden = stored.length === 0;
     for (const bookmark of stored) {
-        const button = nodeWithText('button', novel
-            ? convert(bookmark.chapter, prefs.script) + ' · ' + Math.floor(bookmark.ratio * 100) + '%'
-            : '第 ' + (bookmark.index + 1) + ' 页');
+        const label = reader.isNovel
+            ? convert(bookmark.chapter || '第 ' + (bookmark.index + 1) + ' 节', prefs.script) + ' · ' + Math.floor(bookmark.ratio * 100) + '%'
+            : '第 ' + (bookmark.index + 1) + ' 页';
+        const row = document.createElement('div');
+        row.className = 'bookmark-row';
+        const button = nodeWithText('button', label);
         button.type = 'button';
         button.addEventListener('click', () => {
             element('contents').close();
             reader.show(bookmark.index, bookmark.ratio);
         });
-        bookmarks.append(button);
+        const remove = nodeWithText('button', '×');
+        remove.className = 'quiet';
+        remove.type = 'button';
+        remove.setAttribute('aria-label', '移除书签 ' + label);
+        remove.onclick = () => removeBookmark(bookmark);
+        row.append(button, remove);
+        bookmarks.append(row);
     }
-    element('contents').showModal();
 }
 
-function addBookmark() {
+function removeBookmark(bookmark) {
+    const bookmarks = bookmarksForActive();
+    const index = bookmarks.indexOf(bookmark);
+    if (index < 0) return;
+    bookmarks.splice(index, 1);
+    updateBookmarkButton();
+    if (element('contents').open) renderBookmarks();
+    toast(saveLocations() ? '已移除书签' : '书签已移除，设备暂时无法保存。');
+}
+
+function toggleBookmark() {
     if (!active || !reader.count) return;
     const record = locations[active.id] || (locations[active.id] = {});
     const bookmarks = record.bookmarks || (record.bookmarks = []);
     const position = reader.position();
-    if (bookmarks.some(item => item.index === position.index && Math.abs(item.ratio - position.ratio) < .02)) {
-        toast('这里已经留有书签');
-        return;
-    }
+    const marked = bookmarks.find(item => samePosition(item, position));
+    if (marked) return removeBookmark(marked);
     bookmarks.unshift({ ...position, chapter:reader.chapterName });
     if (bookmarks.length > 100) bookmarks.pop();
+    updateBookmarkButton();
     toast(saveLocations() ? '已添加书签' : '书签已添加，设备暂时无法保存。');
 }
 
+function importStatus(message) {
+    element('import-panel').hidden = !message;
+    element('import-status').textContent = message;
+}
+
+function importResults(count, problems, cancelled = false) {
+    const errors = element('import-errors');
+    const list = element('import-error-list');
+    list.replaceChildren(...problems.map(problem => nodeWithText('li', typeof problem === 'string'
+        ? problem : [problem.name, problem.detail].filter(Boolean).join(' · '))));
+    errors.hidden = !problems.length;
+    errors.open = Boolean(problems.length);
+    element('import-error-count').textContent = problems.length + ' 项未能导入';
+    element('cancel-import').hidden = true;
+    element('import-progress').hidden = true;
+    const message = cancelled ? '已停止导入，已收录 ' + count + ' 项。' : count || problems.length ? '已导入 ' + count + ' 项。' : '';
+    importStatus(message);
+}
+
 window.paperImportStarted = () => {
-    const status = element('import-status');
-    status.textContent = '正在将所选文件复制到本机书库…';
-    status.hidden = false;
+    if (importBatch) return;
+    element('import-errors').hidden = true;
+    importStatus('正在打开所选书籍…');
+};
+
+window.paperBatchStarted = (id, total) => {
+    importBatch = { id, total, count:0, problems:[], cancelling:false };
+    element('import-files').disabled = true;
+    element('import-folder').disabled = true;
+    const stop = element('cancel-import');
+    stop.hidden = false;
+    stop.disabled = false;
+    element('import-errors').hidden = true;
+    const progress = element('import-progress');
+    progress.max = total;
+    progress.value = 0;
+    progress.hidden = false;
+    importStatus('正在准备导入 ' + total + ' 项…');
+};
+
+window.paperBatchCopying = ([id, current, name]) => {
+    const batch = importBatch;
+    if (batch?.id === id && !batch.cancelling) importStatus('正在导入 ' + current + '/' + batch.total + ' · ' + name);
+};
+
+window.paperBatchItem = async ([id, current, name, book, problem]) => {
+    const batch = importBatch;
+    if (batch?.id !== id) return;
+    try {
+        if (book) {
+            if (!batch.cancelling) importStatus('正在检查 ' + current + '/' + batch.total + ' · ' + name);
+            await confirmImport(book);
+            batch.count++;
+        } else batch.problems.push({ name, detail:problem });
+    } catch (error) {
+        batch.problems.push({ name, detail:error.message });
+    } finally {
+        if (importBatch === batch) {
+            element('import-progress').value = current;
+            bridge?.nextImport?.(id);
+        }
+    }
+};
+
+window.paperBatchFinished = (id, cancelled) => {
+    const batch = importBatch;
+    if (batch?.id !== id) return;
+    importBatch = null;
+    element('import-files').disabled = false;
+    element('import-folder').disabled = false;
+    refreshLocalLibrary();
+    displayShelf();
+    importResults(batch.count, batch.problems, cancelled);
+};
+
+element('cancel-import').onclick = () => {
+    if (!importBatch) return;
+    importBatch.cancelling = true;
+    element('cancel-import').disabled = true;
+    importStatus('正在取消，已导入的书会保留…');
+    bridge?.cancelImport?.(importBatch.id);
 };
 
 async function confirmImport(book) {
@@ -394,21 +617,22 @@ async function confirmImport(book) {
 }
 
 window.paperImportFinished = async (imported, problems) => {
+    if (importBatch && !imported.length) {
+        if (problems[0]) toast(problems[0]);
+        return;
+    }
     let count = 0;
     for (const book of imported) {
         try {
             await confirmImport(book);
             count++;
         } catch (error) {
-            problems.push(error.message);
+            problems.push({ name:book.name, detail:error.message });
         }
     }
     refreshLocalLibrary();
     displayShelf();
-    const status = element('import-status');
-    status.textContent = count ? '已导入 ' + count + ' 项。' : '';
-    if (problems.length) status.textContent += problems[0] + (problems.length > 1 ? ' 等 ' + problems.length + ' 项。' : '');
-    status.hidden = !status.textContent;
+    importResults(count, problems);
 };
 
 window.paperLibraryResumed = () => {
@@ -432,7 +656,7 @@ window.paperExternalOpen = async book => {
     saveLocations();
     document.querySelector('dialog[open]')?.close();
     window.paperLibraryResumed();
-    element('import-status').hidden = true;
+    if (!importBatch) importStatus('');
     openBook(book);
 };
 
@@ -444,7 +668,7 @@ element('browser-files').onchange = event => {
     for (const file of event.target.files) {
         const format = bookFormat(file.name);
         if (!NOVELS.has(format) && !COMICS.has(format)) {
-            failures.push('无法识别 ' + file.name);
+            failures.push({ name:file.name, detail:'无法识别此格式' });
             continue;
         }
         const item = { id:crypto.randomUUID(), name:file.name, format, size:file.size, added:Date.now() };
@@ -470,6 +694,14 @@ element('search').oninput = () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(displayShelf, 120);
 };
+function setShelfOption(setting, value) {
+    prefs = { ...prefs, [setting]:value };
+    displayShelf();
+    if (!storeState(PREFS, JSON.stringify(prefs))) toast('设备暂时无法保存书架设置。');
+}
+element('shelf-order').onchange = event => setShelfOption('shelfOrder', event.target.value);
+for (const button of document.querySelectorAll('button[data-view]'))
+    button.onclick = () => setShelfOption('shelfView', button.dataset.view);
 for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = () => {
     category = tab.dataset.category;
     for (const item of document.querySelectorAll('[data-category]')) item.setAttribute('aria-pressed', String(item === tab));
@@ -482,33 +714,84 @@ element('library-settings').onclick = openSettings;
 element('previous').onclick = () => reader.step(-1);
 element('next').onclick = () => reader.step(1);
 element('toc').onclick = contents;
-element('bookmark').onclick = addBookmark;
+element('bookmark').onclick = toggleBookmark;
+element('contents-search').oninput = renderContents;
+
+window.paperTurn = direction => {
+    if (active && !document.querySelector('dialog[open]')) reader.step(direction < 0 ? -1 : 1);
+};
+
+function cancelSeeking() {
+    element('seek-preview').hidden = true;
+    if (reader.seeking) {
+        reader.seeking = false;
+        reader.refresh();
+    }
+}
+
+const seek = element('reader-seek');
+seek.oninput = () => {
+    if (!active || !reader.count) return;
+    reader.seeking = true;
+    const fraction = Number(seek.value) / 1000;
+    const [index] = reader.seekTarget(fraction);
+    const label = reader.isNovel ? Math.round(fraction * 100) + '%'
+        : '第 ' + (index + 1) + ' / ' + reader.count + ' 页';
+    const preview = element('seek-preview');
+    preview.textContent = label;
+    preview.hidden = false;
+    preview.style.setProperty('--seek-label', ((reader.isReversed ? 1 - fraction : fraction) * 100) + '%');
+    seek.setAttribute('aria-valuetext', label);
+    scheduleControls();
+};
+seek.onchange = () => {
+    if (!active || !reader.count) return cancelSeeking();
+    const [index, ratio] = reader.seekTarget(Number(seek.value) / 1000);
+    cancelSeeking();
+    reader.show(index, ratio);
+    scheduleControls();
+};
+seek.addEventListener('pointercancel', cancelSeeking);
+seek.addEventListener('blur', cancelSeeking);
 element('reader').addEventListener('pointerdown', event => {
     if (event.target.closest('.reader-header,.reader-footer')) scheduleControls();
 });
 element('surface').addEventListener('click', event => {
-    if (!active || reader.isNovel || !reader.engine || event.target.closest('a,button')) return;
+    if (!active || !reader.engine || event.target.closest('a,button')) return;
     clearTimeout(tapTimer);
     if (event.detail > 1 || window.getSelection()?.toString()) return;
+    if (reader.lastGesture && performance.now() - reader.lastGesture < 300) return;
     const bounds = element('surface').getBoundingClientRect();
     const position = (event.clientX - bounds.left) / bounds.width;
-    tapTimer = setTimeout(() => {
-        if (!active || reader.isNovel || document.querySelector('dialog[open]')) return;
+    const item = active;
+    const act = () => {
+        if (active !== item || document.querySelector('dialog[open]')) return;
         if (position >= .3 && position <= .7) {
             if (element('reader').classList.contains('controls-hidden')) showReaderControls();
             else {
                 clearTimeout(controlsTimer);
+                cancelSeeking();
                 element('reader').classList.add('controls-hidden');
             }
         } else if (!reader.isStrip && reader.zoom <= 1.02) {
             const direction = position < .5 ? -1 : 1;
             reader.step(reader.isReversed ? -direction : direction);
         }
-    }, 260);
+    };
+    if (reader.isNovel || reader.isStrip) act();
+    else tapTimer = setTimeout(act, 260);
 });
 element('surface').addEventListener('dblclick', () => clearTimeout(tapTimer));
 for (const dialog of document.querySelectorAll('dialog')) {
-    dialog.addEventListener('close', scheduleControls);
+    dialog.addEventListener('close', () => {
+        const message = dialog.querySelector('.dialog-toast');
+        if (message) message.hidden = true;
+        if (dialog.id === 'settings' && typographyPreview) {
+            typographyPreview = null;
+            applySettings();
+        }
+        scheduleControls();
+    });
 }
 element('jump-form').onsubmit = event => {
     event.preventDefault();
@@ -521,18 +804,39 @@ for (const button of document.querySelectorAll('[data-close]')) {
 for (const choice of document.querySelectorAll('[data-setting]')) {
     choice.onclick = () => updateSetting(choice.dataset.setting, choice.dataset.value);
 }
+for (const toggle of document.querySelectorAll('[data-toggle]'))
+    toggle.onchange = () => updateSetting(toggle.dataset.toggle, toggle.checked);
+for (const tab of document.querySelectorAll('[data-settings-tab]')) tab.onclick = () => {
+    settingsTab = tab.dataset.settingsTab;
+    element('settings').scrollTop = 0;
+    applySettings();
+};
 element('custom-color').onchange = event => {
     if (!validColor(event.target.value)) return;
     prefs = { ...prefs, customColor:event.target.value };
     updateSetting('palette', 'custom');
 };
-for (const [id, name] of [['font-size','font'],['line-spacing','leading']]) {
+const style = document.documentElement.style;
+for (const [id, name, live] of [
+    ['font-size','font', value => style.setProperty('--reading-size', value + 'px')],
+    ['line-spacing','leading', value => style.setProperty('--leading', value)],
+    ['comic-dim','comicDim', value => style.setProperty('--comic-dim', prefs.theme === 'night' ? value / 100 : 0)],
+]) {
     const slider = element(id);
-    slider.oninput = () => { slider.nextElementSibling.textContent = slider.value; };
-    slider.onchange = () => updateSetting(name, Number(slider.value));
+    slider.oninput = () => {
+        if (active && reader.isNovel && name !== 'comicDim' && !typographyPreview)
+            typographyPreview = { book:active, position:reader.position() };
+        slider.nextElementSibling.textContent = slider.value + (name === 'comicDim' ? '%' : '');
+        live(slider.value);
+    };
+    slider.onchange = () => {
+        const position = typographyPreview?.book === active ? typographyPreview?.position : undefined;
+        typographyPreview = null;
+        updateSetting(name, Number(slider.value), position);
+    };
 }
 document.addEventListener('keydown', event => {
-    if (!active || document.querySelector('dialog[open]') || event.target.matches('input')) return;
+    if (!active || document.querySelector('dialog[open]') || event.target.matches('input,select')) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         const forward = reader.isReversed ? 'ArrowLeft' : 'ArrowRight';
         reader.step(event.key === forward ? 1 : -1);

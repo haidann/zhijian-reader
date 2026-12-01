@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
@@ -11,9 +12,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.util.LruCache;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
@@ -56,9 +59,30 @@ public final class MainActivity extends Activity {
     private SharedPreferences readingState;
     private boolean readerReady;
     private boolean reading;
+    private boolean immersive;
+    private boolean volumeFlip;
     private boolean darkTheme;
     private Intent pendingView;
     private Intent activeView;
+    private ImportBatch importBatch;
+    private int nextBatchId;
+
+    private static final class ImportBatch {
+        final int id;
+        final WebView target;
+        final List<Uri> files;
+        final boolean folder;
+        int next;
+        boolean awaitingValidation;
+        volatile boolean cancelled;
+
+        ImportBatch(int id, WebView target, List<Uri> files, boolean folder) {
+            this.id = id;
+            this.target = target;
+            this.files = files;
+            this.folder = folder;
+        }
+    }
 
     @Override
     public void onCreate(Bundle state) {
@@ -71,9 +95,13 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             surface.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                int safe = WindowInsets.Type.displayCutout() | WindowInsets.Type.ime() | WindowInsets.Type.captionBar();
+                if (!showingImmersive()) safe |= WindowInsets.Type.systemBars();
+                android.graphics.Insets edges = insets.getInsets(safe);
+                if (view.getPaddingLeft() != edges.left || view.getPaddingTop() != edges.top
+                        || view.getPaddingRight() != edges.right || view.getPaddingBottom() != edges.bottom) {
+                    view.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+                }
                 return insets;
             });
         }
@@ -96,6 +124,9 @@ public final class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         view.setWebViewClient(new WebViewClient() {
@@ -113,9 +144,9 @@ public final class MainActivity extends Activity {
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 if (view != web) return true;
                 readerReady = false;
-                reading = false;
+                abandonImportBatch();
                 destroyWebView();
-                applySystemBars();
+                readerMode(false, false, false, false);
                 imports.execute(library::cancelTransfers);
                 surface.post(() -> {
                     if (isFinishing() || isDestroyed() || web != null) return;
@@ -165,6 +196,25 @@ public final class MainActivity extends Activity {
         if (hasFocus) applySystemBars();
     }
 
+    @Override
+    public void onMultiWindowModeChanged(boolean inMultiWindowMode, Configuration config) {
+        super.onMultiWindowModeChanged(inMultiWindowMode, config);
+        applySystemBars();
+        if (surface != null) surface.requestApplyInsets();
+    }
+
+    private boolean showingImmersive() { return reading && immersive && !isInMultiWindowMode(); }
+
+    private void readerMode(boolean reading, boolean immersive, boolean keepScreenOn, boolean volumeFlip) {
+        this.reading = reading;
+        this.immersive = immersive;
+        this.volumeFlip = volumeFlip;
+        if (reading && keepScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applySystemBars();
+        surface.requestApplyInsets();
+    }
+
     private void applySystemBars() {
         if (surface == null) return;
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -174,12 +224,14 @@ public final class MainActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             controller.setSystemBarsAppearance(darkTheme ? 0 : appearance, appearance);
             controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            if (reading) controller.hide(WindowInsets.Type.navigationBars());
-            else controller.show(WindowInsets.Type.navigationBars());
+            int bars = WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars();
+            if (showingImmersive()) controller.hide(bars);
+            else controller.show(bars);
         } else {
             int flags = darkTheme ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                     | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            if (reading) flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if (showingImmersive()) flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
             surface.setSystemUiVisibility(flags);
         }
     }
@@ -332,6 +384,7 @@ public final class MainActivity extends Activity {
     }
 
     private void choose(boolean folder) {
+        if (importBatch != null) return;
         Intent intent = new Intent(folder ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
         if (!folder) {
             intent.setType("*/*");
@@ -357,34 +410,61 @@ public final class MainActivity extends Activity {
         } else if (result.getData() != null) {
             selected.add(result.getData());
         }
-        if (selected.isEmpty()) return;
-        WebView target = web;
-        if (target != null) target.evaluateJavascript("window.paperImportStarted?.()", null);
+        if (selected.isEmpty() || web == null || importBatch != null) return;
+        ImportBatch batch = new ImportBatch(++nextBatchId, web, selected, requestCode == FOLDER);
+        importBatch = batch;
+        batch.target.evaluateJavascript("window.paperBatchStarted?.(" + batch.id + ',' + selected.size() + ")", null);
+        copyNext(batch);
+    }
+
+    private void copyNext(ImportBatch batch) {
+        if (batch.cancelled || batch.next >= batch.files.size()) {
+            importBatch = null;
+            batch.target.evaluateJavascript("window.paperBatchFinished?.(" + batch.id + ',' + batch.cancelled + ")", null);
+            return;
+        }
+        int index = batch.next++;
+        Uri uri = batch.files.get(index);
         imports.execute(() -> {
-            JSONArray imported = new JSONArray();
-            JSONArray problems = new JSONArray();
-            for (Uri uri : selected) {
-                try {
-                    imported.put(requestCode == FOLDER ? library.importFolder(uri) : library.importFile(uri));
-                } catch (Exception error) {
-                    problems.put(fileError(error));
-                }
-            }
+            String name = library.displayName(uri, batch.folder);
             runOnUiThread(() -> {
-                if (target != null && web == target) {
-                    target.evaluateJavascript("window.paperImportFinished?.("
-                            + jsJson(imported) + "," + jsJson(problems) + ")", null);
-                } else if (!imports.isShutdown()) {
-                    imports.execute(() -> {
-                        for (int i = 0; i < imported.length(); i++) {
-                            JSONObject item = imported.optJSONObject(i);
-                            if (item != null && item.optBoolean("pendingArchive")) library.cancelArchive(item.optString("id"));
-                        }
-                    });
-                    if (readerReady && web != null) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+                if (importBatch == batch && !batch.cancelled) {
+                    JSONArray update = new JSONArray().put(batch.id).put(index + 1).put(name);
+                    batch.target.evaluateJavascript("window.paperBatchCopying?.(" + jsJson(update) + ")", null);
                 }
             });
+            JSONObject book = null;
+            String problem = null;
+            try {
+                book = batch.folder ? library.importFolder(uri, () -> batch.cancelled)
+                        : library.importFile(uri, () -> batch.cancelled);
+            } catch (Exception error) {
+                if (!batch.cancelled) problem = fileError(error);
+            }
+            JSONObject copied = book;
+            String failure = problem;
+            runOnUiThread(() -> {
+                if (importBatch != batch || web != batch.target) {
+                    if (copied != null && copied.optBoolean("pendingArchive") && !imports.isShutdown()) {
+                        imports.execute(() -> library.cancelArchive(copied.optString("id")));
+                    }
+                    if (readerReady && web != null) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+                    return;
+                }
+                if (copied == null && batch.cancelled) {
+                    copyNext(batch);
+                    return;
+                }
+                batch.awaitingValidation = true;
+                JSONArray update = new JSONArray().put(batch.id).put(index + 1).put(name).put(copied).put(failure);
+                batch.target.evaluateJavascript("window.paperBatchItem?.(" + jsJson(update) + ")", null);
+            });
         });
+    }
+
+    private void abandonImportBatch() {
+        if (importBatch != null) importBatch.cancelled = true;
+        importBatch = null;
     }
 
     private static String fileError(Exception error) {
@@ -402,6 +482,25 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private boolean handlesVolume(int keyCode) {
+        return reading && volumeFlip && readerReady && web != null
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!handlesVolume(keyCode)) return super.onKeyDown(keyCode, event);
+        if (event.getRepeatCount() == 0) {
+            web.evaluateJavascript("window.paperTurn?.(" + (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? 1 : -1) + ")", null);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return handlesVolume(keyCode) || super.onKeyUp(keyCode, event);
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
@@ -412,6 +511,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         readerReady = false;
+        abandonImportBatch();
         library.stopImports();
         imports.execute(library::cancelTransfers);
         imports.shutdown();
@@ -443,6 +543,20 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public boolean deleteBook(String id) { return library.remove(id); }
         @JavascriptInterface public void selectFiles() { runOnUiThread(() -> { if (web == owner) choose(false); }); }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
+        @JavascriptInterface public void cancelImport(int id) {
+            runOnUiThread(() -> {
+                if (web == owner && importBatch != null && importBatch.id == id) importBatch.cancelled = true;
+            });
+        }
+
+        @JavascriptInterface public void nextImport(int id) {
+            runOnUiThread(() -> {
+                ImportBatch batch = importBatch;
+                if (web != owner || batch == null || batch.id != id || !batch.awaitingValidation) return;
+                batch.awaitingValidation = false;
+                copyNext(batch);
+            });
+        }
 
         @JavascriptInterface public String restoreState(String key) {
             return stateLimit(key) == 0 ? null : readingState.getString(key, null);
@@ -459,11 +573,9 @@ public final class MainActivity extends Activity {
             return "paper.preferences".equals(key) ? 4096 : 0;
         }
 
-        @JavascriptInterface public void setReading(boolean enabled) {
+        @JavascriptInterface public void setReading(boolean enabled, boolean fullscreen, boolean awake, boolean volume) {
             runOnUiThread(() -> {
-                if (web != owner) return;
-                reading = enabled;
-                applySystemBars();
+                if (web == owner) readerMode(enabled, fullscreen, awake, volume);
             });
         }
 

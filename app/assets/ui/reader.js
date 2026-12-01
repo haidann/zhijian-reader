@@ -1,5 +1,6 @@
-import { NOVELS, bookTitle, nodeWithText, openNovel, openComic } from './formats.js';
+import { NOVELS, bookTitle, labelFormat, nodeWithText, openNovel, openComic } from './formats.js';
 import { prepareImage } from './image-budget.js';
+import { SectionProgress } from './vendor/foliate/progress.js';
 import * as OpenCC from './vendor/opencc.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -12,7 +13,6 @@ const converters = {
     taiwan: OpenCC.Converter({ from:'cn', to:'twp' }),
 };
 const convert = (text, script) => converters[script]?.(text) ?? text;
-let pinch = null;
 
 export class Reader {
     constructor(onPosition, onContinuous, onUpscaleUnavailable) {
@@ -44,7 +44,7 @@ export class Reader {
                 if (!this.isVertical || this.measureVerticalColumns()) this.restore(this.ratio);
             }
         }).observe(surface);
-        this.comicGestures();
+        this.readingGestures();
     }
 
     get isNovel() { return this.engine ? Boolean(this.engine.sections) : NOVELS.has(this.item?.format); }
@@ -80,7 +80,10 @@ export class Reader {
         byId('reader-title').textContent = bookTitle(item);
         byId('reader-chapter').textContent = '';
         byId('progress').textContent = '';
+        byId('reader-seek').disabled = true;
         this.notify('正在打开书籍…');
+        await new Promise(requestAnimationFrame);
+        if (session !== this.session) return;
         const novel = this.isNovel;
         try {
             const engine = novel ? await openNovel(item, getFile, prefs.encoding) : await openComic(item, getFile);
@@ -90,6 +93,16 @@ export class Reader {
             }
             this.engine = engine;
             if (!this.count) throw new Error('文件里没有可显示的内容。');
+            if (this.isNovel) {
+                const sections = engine.sections;
+                const known = sections.filter(section => section.linear !== 'no' && section.size > 0);
+                const typical = known.length ? known.reduce((sum, section) => sum + section.size, 0) / known.length : 1;
+                const linear = sections.some(section => section.linear !== 'no');
+                this.sectionProgress = new SectionProgress(sections.map(section => ({
+                    size:section.size > 0 ? section.size : typical,
+                    linear:linear ? section.linear : undefined,
+                })), 1, 1);
+            }
             this.toc = engine.toc?.length ? engine.toc : this.isNovel
                 ? engine.sections.map((_, index) => ({ index, label:'第 ' + (index + 1) + ' 节' }))
                 : [];
@@ -120,6 +133,9 @@ export class Reader {
         this.engine = null;
         this.item = null;
         this.toc = null;
+        this.sectionProgress = null;
+        this.seeking = false;
+        this.lastGesture = 0;
         this.index = 0;
         this.ratio = 0;
         this.busy = false;
@@ -184,15 +200,21 @@ export class Reader {
     }
 
     refresh() {
-        const progress = this.count ? (this.isNovel ? (this.index + this.ratio) / this.count : (this.index + 1) / this.count) : 0;
-        byId('progress-line').style.width = (progress * 100).toFixed(1) + '%';
+        const progress = this.progress();
+        const seek = byId('reader-seek');
+        seek.disabled = !this.count || (!this.isNovel && this.count === 1);
+        seek.dir = this.isReversed ? 'rtl' : 'ltr';
+        if (!this.seeking) {
+            seek.value = Math.round(1000 * (this.isNovel ? progress : this.index / Math.max(1, this.count - 1)));
+            seek.setAttribute('aria-valuetext', this.isNovel ? Math.floor(progress * 100) + '%' : '第 ' + (this.index + 1) + ' 页');
+        }
         byId('progress').textContent = !this.count ? '' : this.isNovel
             ? Math.min(100, Math.floor(progress * 100)) + '%'
             : this.isSpread && this.index + 1 < this.count
                 ? (this.index + 1) + '–' + (this.index + 2) + ' / ' + this.count
                 : (this.index + 1) + ' / ' + this.count;
-        byId('reader-chapter').textContent = this.isNovel
-            ? convert(this.chapterName, this.prefs.script) : this.item?.format.toUpperCase() ?? '';
+        byId('reader-chapter').textContent = this.isNovel ? convert(this.chapterName, this.prefs.script)
+            : this.item && this.count ? labelFormat(this.item) + ' · ' + (this.isStrip ? '条漫' : this.isReversed ? '右起' : '左起') : '';
         byId('bookmark').disabled = !this.engine || !this.count;
         byId('toc').disabled = !this.engine || !this.count;
         byId('toc').textContent = this.isNovel ? '目录' : '跳页';
@@ -214,8 +236,31 @@ export class Reader {
 
     position() { return { index:this.index, ratio:this.ratio }; }
 
+    progress() {
+        if (!this.count) return 0;
+        if (!this.isNovel) return (this.index + 1) / this.count;
+        const fractions = this.sectionProgress?.sectionFractions;
+        if (!fractions) return (this.index + this.ratio) / this.count;
+        const start = fractions[this.index];
+        return clamp(start + this.ratio * (fractions[this.index + 1] - start), 0, 1);
+    }
+
+    seekTarget(fraction) {
+        fraction = clamp(fraction, 0, 1);
+        if (!this.isNovel) return [Math.round(fraction * (this.count - 1)), 0];
+        if (!this.sectionProgress) return [this.index, this.ratio];
+        if (fraction <= 0) return [Math.max(0, this.sectionProgress.sizes.findIndex(size => size > 0)), 0];
+        if (fraction >= 1) {
+            const sizes = this.sectionProgress.sizes;
+            let index = sizes.length - 1;
+            while (index > 0 && !sizes[index]) index--;
+            return [index, 1];
+        }
+        return this.sectionProgress.getSection(fraction);
+    }
+
     persist() {
-        if (this.item && this.engine && this.count) this.onPosition(this.item, this.position(), this.isNovel);
+        if (this.item && this.engine && this.count) this.onPosition(this.item, this.position(), this.isNovel, this.progress());
         this.refresh();
     }
 
@@ -770,16 +815,21 @@ export class Reader {
 
     async step(direction) {
         if (this.busy || !this.count) return;
-        if (!this.isNovel) return this.show(this.index + direction * (this.isSpread ? 2 : 1));
+        if (!this.isNovel) {
+            const target = clamp(this.index + direction * (this.isSpread ? 2 : 1), 0, this.count - 1);
+            if (target !== this.index) return this.show(target);
+            return;
+        }
         if (this.isNovelContinuous) {
-            surface.scrollBy({ top:direction * surface.clientHeight * .9, behavior:'smooth' });
+            const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            surface.scrollBy({ top:direction * surface.clientHeight * .9, behavior:reduced ? 'auto' : 'smooth' });
             return;
         }
         const extent = this.extent();
         const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
         const viewport = this.isVertical ? surface.clientWidth : surface.clientHeight;
         if (extent > 2 && ((direction > 0 && offset < extent - 2) || (direction < 0 && offset > 2))) {
-            const target = this.isVertical ? this.verticalTurn(offset, direction) : offset + direction * viewport * .91;
+            const target = this.isVertical ? this.verticalTurn(offset, direction) : this.horizontalTurn(offset, viewport, direction);
             this.restore(clamp(target / extent, 0, 1));
             this.persist();
         } else if (this.index + direction >= 0 && this.index + direction < this.count) {
@@ -787,10 +837,17 @@ export class Reader {
         }
     }
 
-    async settings(next) {
+    horizontalTurn(offset, viewport, direction) {
+        const article = surface.firstElementChild;
+        const line = article && parseFloat(getComputedStyle(article).lineHeight) || 34;
+        const linesPerPage = Math.max(1, Math.floor(viewport / line));
+        const lineIndex = direction > 0 ? Math.floor((offset + 1) / line) : Math.ceil((offset - 1) / line);
+        return (lineIndex + linesPerPage * direction) * line;
+    }
+
+    async settings(next, position = this.position()) {
         if (!this.item) return;
         const previous = this.prefs;
-        const position = this.position();
         if (this.isNovel && this.item.format === 'txt' && previous.encoding !== next.encoding) {
             return this.open(this.item, this.getFile, next, position);
         }
@@ -814,8 +871,9 @@ export class Reader {
         }
     }
 
-    comicGestures() {
+    readingGestures() {
         let point = null;
+        let pinch = null;
         const comicPage = () => this.item && !this.isNovel && !this.isStrip && surface.querySelector('.comic-page img');
         const zoomTo = (value, clientX, clientY) => {
             if (!comicPage()) return;
@@ -839,33 +897,36 @@ export class Reader {
             if (comicPage()) zoomTo(this.zoom > 1.02 ? 1 : 1.75, event.clientX, event.clientY);
         });
         surface.addEventListener('touchstart', event => {
-            if (!comicPage()) return;
+            if (!this.engine || event.target.closest('a,button')) return;
             if (event.touches.length === 2) {
                 point = null;
-                pinch = { distance:distance(event.touches), zoom:this.zoom };
-            } else if (event.touches.length === 1 && this.zoom <= 1.02) {
-                point = { x:event.touches[0].clientX, y:event.touches[0].clientY };
+                if (comicPage()) pinch = { distance:distance(event.touches), zoom:this.zoom };
+            } else if (event.touches.length === 1 && (this.isNovel || comicPage() && this.zoom <= 1.02)) {
+                point = { x:event.touches[0].clientX, y:event.touches[0].clientY, session:this.session };
             }
         }, { passive:true });
         surface.addEventListener('touchmove', event => {
             if (pinch && event.touches.length === 2 && comicPage() && event.cancelable) {
                 event.preventDefault();
+                this.lastGesture = performance.now();
                 zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance),
                     (event.touches[0].clientX + event.touches[1].clientX) / 2,
                     (event.touches[0].clientY + event.touches[1].clientY) / 2);
             }
         }, { passive:false });
         surface.addEventListener('touchend', event => {
-            if (event.touches.length === 0 && point && comicPage()) {
+            if (event.touches.length === 0 && point && point.session === this.session && !window.getSelection()?.toString()) {
                 const dx = event.changedTouches[0].clientX - point.x;
                 const dy = event.changedTouches[0].clientY - point.y;
                 if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                    this.lastGesture = performance.now();
                     this.step(Math.sign(dx) * (this.isReversed ? 1 : -1));
-                } else if (dy > 80 && dy > Math.abs(dx) * 1.4) {
+                } else if (comicPage() && dy > 80 && dy > Math.abs(dx) * 1.4) {
+                    this.lastGesture = performance.now();
                     this.onContinuous?.();
                 }
-                point = null;
             }
+            if (event.touches.length === 0) point = null;
             if (event.touches.length < 2) pinch = null;
         }, { passive:true });
         surface.addEventListener('touchcancel', () => { point = null; pinch = null; }, { passive:true });

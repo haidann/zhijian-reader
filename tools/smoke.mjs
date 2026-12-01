@@ -328,6 +328,12 @@ try {
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollLeft > 0 && node.scrollTop > 0));
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
     const cdp = await controls.context().newCDPSession(controls);
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:176, y:380, id:1 }, { x:236, y:380, id:2 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:128, y:380, id:1 }, { x:284, y:380, id:2 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
+    assert.equal(await controls.evaluate(() => visualViewport.scale), 1);
+    await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
     await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:206, y:300 }] });
     await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:206, y:500 }] });
     await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
@@ -335,6 +341,129 @@ try {
     assert.deepEqual(await controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.naturalWidth)), [360, 75]);
     await controls.close();
     console.log('PASS idle controls, center tap, dialog, side taps, double-tap zoom and two-axis panning');
+
+    const interaction = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true, reducedMotion:'reduce' });
+    const interactionErrors = [];
+    interaction.on('pageerror', error => interactionErrors.push(error.message));
+    await interaction.goto('http://127.0.0.1:' + server.address().port);
+    await interaction.locator('#library-settings').click();
+    assert.equal(await interaction.locator('[data-setting="layout"]').first().isVisible(), false);
+    await interaction.locator('[data-settings-tab="reading"]').click();
+    assert.equal(await interaction.locator('[data-setting="layout"]').first().isVisible(), true);
+    assert.equal(await interaction.locator('[data-setting="mobiImport"]').first().isVisible(), false);
+    await interaction.locator('[data-close="settings"]').click();
+    const novelText = Array.from({ length:80 }, (_, index) => '第 ' + (index + 1) + ' 章 庭院\n'
+        + ('院子裡的山茶花開了，旅人沿著河堤走回安靜的老書店。').repeat(index === 0 ? 180 : 1)).join('\n');
+    await interaction.locator('#browser-files').setInputFiles([
+        { name:'庭院长篇.txt', mimeType:'text/plain', buffer:Buffer.from(novelText) },
+        { name:'彩页漫画.cbz', mimeType:'application/zip', buffer:cbz },
+        { name:'舊版帶封面.epub', mimeType:'application/epub+zip', buffer:await readFile(resolve(fixtures, '旧版带封面.epub')) },
+    ]);
+    await interaction.locator('.book-row').filter({ hasText:'庭院长篇' }).click();
+    const uiSurface = interaction.locator('#surface');
+    await uiSurface.locator('article.horizontal').waitFor();
+    const tap = x => uiSurface.evaluate((node, fraction) => {
+        const rect = node.getBoundingClientRect();
+        node.dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1,
+            clientX:rect.left + fraction * rect.width, clientY:rect.top + rect.height / 2 }));
+        return { top:node.scrollTop, left:node.scrollLeft, height:node.clientHeight };
+    }, x);
+    const right = await tap(.9);
+    assert.ok(right.top > 150);
+    const perLine = await uiSurface.locator('article').evaluate(node => parseFloat(getComputedStyle(node).lineHeight));
+    assert.ok(Math.abs(right.top - Math.round(right.top / perLine) * perLine) < 1);
+    assert.equal((await tap(.1)).top, 0);
+    const gestures = await interaction.context().newCDPSession(interaction);
+    await gestures.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:330, y:340 }] });
+    await gestures.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:72, y:344 }] });
+    await gestures.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    await interaction.waitForFunction(() => document.querySelector('#surface').scrollTop > 150);
+
+    await interaction.waitForFunction(() => document.querySelector('#reader').classList.contains('controls-hidden'));
+    assert.equal(await uiSurface.evaluate(node => node.clientHeight), right.height);
+    assert.equal((await tap(.5)).height, right.height);
+    await interaction.locator('#reader-settings').click();
+    const quick = interaction.locator('#settings');
+    assert.equal(await quick.evaluate(node => Math.round(node.getBoundingClientRect().bottom)), 915);
+    assert.equal(await quick.locator('[data-setting="mobiImport"]').first().isVisible(), false);
+    await interaction.locator('#font-size').evaluate(node => { node.value = '28'; node.dispatchEvent(new Event('input')); });
+    assert.equal(await uiSurface.locator('article').evaluate(node => getComputedStyle(node).fontSize), '28px');
+    await interaction.screenshot({ path:resolve(fixtures, 'qa-ui-settings.png') });
+    await interaction.locator('#font-size').dispatchEvent('change');
+    await interaction.locator('[data-setting="layout"][data-value="vertical"]').click();
+    await interaction.locator('[data-close="settings"]').click();
+    await uiSurface.locator('article.vertical').waitFor();
+    const column = (await tap(.1)).left;
+    assert.ok(column < -20);
+    for (let i = 0; i < 10; i++) assert.equal((await tap(.5)).left, column);
+
+    async function scrub(value) {
+        await interaction.locator('#reader-seek').evaluate((node, next) => {
+            node.value = next;
+            node.dispatchEvent(new Event('input'));
+            node.dispatchEvent(new Event('change'));
+        }, value);
+    }
+    await scrub('500');
+    await interaction.waitForFunction(() => document.querySelector('#progress').textContent === '50%');
+    assert.match(await interaction.locator('#reader-chapter').textContent(), /第 1 章/);
+    await scrub('1000');
+    await interaction.waitForFunction(() => document.querySelector('#reader-chapter').textContent.includes('第 80 章'));
+    await interaction.locator('#toc').click();
+    await interaction.waitForFunction(() => document.querySelector('#contents').scrollTop > 550);
+    assert.match(await interaction.locator('#contents [aria-current=true]').textContent(), /第 80 章/);
+    await interaction.locator('#contents-search').fill('第 34 章');
+    assert.equal(await interaction.locator('#contents-list button').count(), 1);
+    await interaction.locator('#contents-list button').click();
+    await interaction.waitForFunction(() => document.querySelector('#reader-chapter').textContent.includes('第 34 章'));
+    await interaction.locator('#bookmark').click();
+    assert.equal(await interaction.locator('#bookmark').getAttribute('aria-pressed'), 'true');
+    await interaction.locator('#bookmark').click();
+    assert.equal(await interaction.locator('#bookmark').getAttribute('aria-pressed'), 'false');
+    await interaction.locator('#bookmark').click();
+    await interaction.locator('#toc').click();
+    await interaction.locator('#bookmarks-list button[aria-label^="移除书签"]').click();
+    assert.equal(await interaction.locator('#bookmarks-list button').count(), 0);
+    await interaction.locator('[data-close="contents"]').click();
+    await interaction.locator('#back').click();
+    assert.match(await interaction.locator('#resume-reading').textContent(), /继续阅读.*庭院长篇/);
+    await interaction.locator('button[data-view=grid]').click();
+    await interaction.locator('#shelf-order').selectOption('title');
+    assert.equal(await interaction.locator('#books').getAttribute('data-view'), 'grid');
+    await interaction.locator('.book-row').filter({ hasText:'彩页漫画' }).locator('.book-cover img').waitFor();
+    await interaction.locator('.book-row').filter({ hasText:'舊版帶封面' }).locator('.book-cover img').waitFor();
+    await interaction.screenshot({ path:resolve(fixtures, 'qa-ui-shelf.png') });
+    await interaction.locator('#resume-reading button').click();
+    await interaction.waitForFunction(() => document.querySelector('#reader-chapter').textContent.includes('第 34 章'));
+    assert.deepEqual(interactionErrors, []);
+    await interaction.close();
+    console.log('PASS novel tap and swipe, stable overlay on vertical text, live font, weighted seek, TOC search, bookmarks and resume shelf');
+
+    const batch = await browser.newPage();
+    await batch.addInitScript(() => {
+        window.batchCalls = [];
+        window.PaperAndroid = {
+            books:() => '[]',
+            nextImport:id => window.batchCalls.push(['next', id]),
+            cancelImport:id => window.batchCalls.push(['cancel', id]),
+        };
+    });
+    await batch.goto('http://127.0.0.1:' + server.address().port);
+    await batch.evaluate(() => {
+        window.paperBatchStarted(5, 3);
+        window.paperBatchCopying([5, 1, '样本.txt']);
+    });
+    await batch.getByRole('status').filter({ hasText:'1/3 · 样本.txt' }).waitFor();
+    await batch.evaluate(() => window.paperBatchItem([5, 1, '样本.txt', { format:'txt', name:'样本.txt' }, null]));
+    assert.equal(await batch.locator('#import-progress').evaluate(node => node.value), 1);
+    await batch.evaluate(() => window.paperBatchItem([5, 2, '损坏书籍.zip', null, '文件已损坏']));
+    await batch.locator('#cancel-import').click();
+    await batch.evaluate(() => window.paperBatchFinished(5, true));
+    assert.match(await batch.locator('#import-status').textContent(), /已停止导入，已收录 1 项/);
+    assert.match(await batch.locator('#import-error-list').textContent(), /损坏书籍.zip · 文件已损坏/);
+    assert.deepEqual(await batch.evaluate(() => window.batchCalls), [['next',5], ['next',5], ['cancel',5]]);
+    await batch.close();
+    console.log('PASS per-file import progress, named failures and cancellation');
 
     const stability = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
     const stabilityErrors = [];
@@ -370,13 +499,14 @@ try {
     await stability.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
     await stability.waitForFunction(id => JSON.parse(sessionStorage.getItem('paper.locations'))?.[id]?.position?.index === 1, guardId);
     await stability.locator('#reader-settings').click();
-    await stability.locator('[data-setting="palette"][data-value="iris"]').click();
+    await stability.locator('[data-setting="theme"][data-value="night"]').click();
     await stability.locator('[data-close="settings"]').click();
     await stability.reload();
     await openMockBook(guardId, 'guard.cbz');
     await stability.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await stability.waitForFunction(() => getComputedStyle(document.querySelector('.comic-dimmer')).opacity === '0.25');
     await stability.locator('#reader-settings').click();
-    assert.equal(await stability.locator('[data-setting="palette"][data-value="iris"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await stability.locator('[data-setting="theme"][data-value="night"]').getAttribute('aria-pressed'), 'true');
     await stability.locator('[data-setting="comic"][data-value="scroll"]').click();
     await stability.locator('[data-close="settings"]').click();
     await openMockBook(scanId, 'scans.cbz');
