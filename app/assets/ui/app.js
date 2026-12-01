@@ -2,6 +2,7 @@ import { COMICS, NOVELS, bookFormat, bookTitle, labelFormat, nodeWithText, openC
 import { Reader, convert } from './reader.js';
 import { appearance, defaultColor, validColor } from './appearance.js';
 import { shelfCovers } from './shelf-covers.js';
+import { inspectImage } from './image-budget.js';
 
 const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
@@ -12,11 +13,33 @@ const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
     mobiImport:'original', upscale:'anime4k' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
+const LOCATION_LIMIT = 512 * 1024;
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
 
 function getStored(key, fallback) {
-    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+    try {
+        const native = JSON.parse(bridge?.restoreState?.(key) || 'null');
+        if (native && typeof native === 'object' && !Array.isArray(native)) return native;
+    } catch {
+        // Older installs can restore their previous WebView storage.
+    }
+    try {
+        const value = JSON.parse(localStorage.getItem(key));
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : fallback;
+    }
     catch { return fallback; }
+}
+
+function storeState(key, value) {
+    let stored = false;
+    try { stored = bridge?.storeState?.(key, value) === true; }
+    catch (error) { console.warn('Android storage is unavailable', error); }
+    try { localStorage.setItem(key, value); }
+    catch (error) {
+        if (!stored) console.warn('WebView storage is unavailable', error);
+        return stored;
+    }
+    return true;
 }
 
 const savedPrefs = getStored(PREFS, {});
@@ -29,6 +52,8 @@ let category = 'all';
 let active = null;
 let toastTimer;
 let saveTimer;
+let lastSave = 0;
+let searchTimer;
 let pendingRemoval;
 let externalOpen = 0;
 let controlsTimer;
@@ -49,18 +74,38 @@ function scheduleControls() {
 
 function saveLocations() {
     clearTimeout(saveTimer);
-    localStorage.setItem(LOCATIONS, JSON.stringify(locations));
+    lastSave = Date.now();
+    const value = JSON.stringify(locations);
+    if (value.length <= LOCATION_LIMIT) return storeState(LOCATIONS, value);
+    let length = 2;
+    const entries = [];
+    for (const [id, record] of Object.entries(locations).sort((a,b) => {
+        if (a[0] === active?.id) return -1;
+        if (b[0] === active?.id) return 1;
+        return (Number(Boolean(b[1].bookmarks?.length)) - Number(Boolean(a[1].bookmarks?.length)))
+            || (b[1].lastRead || 0) - (a[1].lastRead || 0);
+    })) {
+        const entry = JSON.stringify(id) + ':' + JSON.stringify(record);
+        if (length + entry.length + 1 > LOCATION_LIMIT) continue;
+        entries.push(entry);
+        length += entry.length + 1;
+    }
+    return storeState(LOCATIONS, '{' + entries.join(',') + '}');
 }
 window.addEventListener('pagehide', saveLocations);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocations(); });
 
 const reader = new Reader((book, position, novel) => {
-    const record = locations[book.id] ??= {};
+    const record = locations[book.id] || (locations[book.id] = {});
+    const changedPage = record.position?.index !== position.index;
     record.position = position;
     record.novel = novel;
     record.lastRead = Date.now();
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveLocations, 150);
+    if (changedPage || Date.now() - lastSave > 750) saveLocations();
+    else {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveLocations, 150);
+    }
 }, () => {
     updateSetting('comic', reader.isReversed ? 'spread-rtl' : 'spread-ltr');
     toast('已合并相邻两页，可在设置中切换阅读模式');
@@ -107,7 +152,7 @@ function displayShelf() {
     const books = visibleItems(items);
     const list = element('books');
     covers.reset();
-    list.replaceChildren();
+    const fragment = document.createDocumentFragment();
     for (const item of books) {
         const row = document.createElement('li');
         const open = document.createElement('button');
@@ -120,7 +165,7 @@ function displayShelf() {
         const text = document.createElement('span');
         text.className = 'book-copy';
         const position = locations[item.id]?.position;
-        text.append(nodeWithText('strong', title), nodeWithText('small', [
+        text.append(nodeWithText('strong', title), nodeWithText('small', item.damaged ? '书库文件损坏，可以移除后重新导入' : [
             labelFormat(item), sizeLabel(item.size),
             position && (isShelfNovel(item) ? '读到第 ' + (position.index + 1) + ' 节' : '读到第 ' + (position.index + 1) + ' 页'),
         ].filter(Boolean).join(' · ')));
@@ -137,9 +182,10 @@ function displayShelf() {
             element('remove-book').showModal();
         });
         row.append(open, more);
-        list.append(row);
-        covers.observe(item, cover);
+        fragment.append(row);
+        if (!item.damaged) covers.observe(item, cover);
     }
+    list.replaceChildren(fragment);
     element('empty').hidden = books.length !== 0;
     element('empty-title').textContent = items.length ? '没有匹配的书籍' : '书架空着';
     element('empty-description').textContent = items.length ? '换个书名或查看全部藏书。' : '导入手机里的小说或漫画，随时离线阅读。';
@@ -155,6 +201,7 @@ async function getSource(item) {
 }
 
 async function openBook(item) {
+    if (item.damaged) return toast('书库文件损坏，请重新导入。');
     active = item;
     bridge?.setReading?.(true);
     element('library').hidden = true;
@@ -223,9 +270,9 @@ function applySettings() {
 
 function updateSetting(key, value) {
     prefs = { ...prefs, [key]:value };
-    localStorage.setItem(PREFS, JSON.stringify(prefs));
     applySettings();
     reader.settings(prefs);
+    if (!storeState(PREFS, JSON.stringify(prefs))) toast('本次设置已生效，设备暂时无法保存。');
 }
 
 function openSettings() {
@@ -277,8 +324,8 @@ function contents() {
 
 function addBookmark() {
     if (!active || !reader.count) return;
-    const record = locations[active.id] ??= {};
-    const bookmarks = record.bookmarks ??= [];
+    const record = locations[active.id] || (locations[active.id] = {});
+    const bookmarks = record.bookmarks || (record.bookmarks = []);
     const position = reader.position();
     if (bookmarks.some(item => item.index === position.index && Math.abs(item.ratio - position.ratio) < .02)) {
         toast('这里已经留有书签');
@@ -286,8 +333,7 @@ function addBookmark() {
     }
     bookmarks.unshift({ ...position, chapter:reader.chapterName });
     if (bookmarks.length > 100) bookmarks.pop();
-    saveLocations();
-    toast('已添加书签');
+    toast(saveLocations() ? '已添加书签' : '书签已添加，设备暂时无法保存。');
 }
 
 window.paperImportStarted = () => {
@@ -303,27 +349,21 @@ async function confirmImport(book) {
         try {
             engine = await openNovel(book, () => getSource(book), prefs.encoding);
             if (engine.pages) {
-                if (!bridge.beginConversion(book.id)) throw new Error('无法创建转换文件');
+                if (!bridge.beginConversion(book.id, engine.pages.length)) throw new Error('无法创建转换文件');
                 converting = true;
                 const extensions = { 'image/jpeg':'jpg', 'image/png':'png', 'image/gif':'gif',
                     'image/webp':'webp', 'image/avif':'avif' };
                 for (let index = 0; index < engine.pages.length; index++) {
-                    const url = await engine.load(index);
-                    try {
-                        const response = await fetch(url);
-                        if (!response.ok) throw new Error('无法读取漫画图片');
-                        const image = await response.blob();
-                        const extension = extensions[image.type];
-                        if (!extension || !bridge.conversionPage(book.id, String(index + 1).padStart(4, '0') + '.' + extension))
-                            throw new Error('无法保存漫画图片');
-                        for (let offset = 0; offset < image.size; offset += 98304) {
-                            const bytes = new Uint8Array(await image.slice(offset, offset + 98304).arrayBuffer());
-                            let binary = '';
-                            for (const byte of bytes) binary += String.fromCharCode(byte);
-                            if (!bridge.conversionChunk(book.id, btoa(binary))) throw new Error('无法写入漫画图片');
-                        }
-                    } finally {
-                        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+                    const { blob:image } = await inspectImage(await engine.load(index));
+                    const extension = extensions[image.type];
+                    if (!extension || !bridge.conversionPage(book.id, index + 1, extension, image.size))
+                        throw new Error('无法保存漫画图片');
+                    for (let offset = 0; offset < image.size; offset += 98304) {
+                        const bytes = new Uint8Array(await image.slice(offset, offset + 98304).arrayBuffer());
+                        let binary = '';
+                        for (const byte of bytes) binary += String.fromCharCode(byte);
+                        if (!bridge.conversionChunk(book.id, index + 1, offset, btoa(binary)))
+                            throw new Error('无法写入漫画图片');
                     }
                 }
                 const converted = bridge.finishConversion(book.id, engine.direction || '', true);
@@ -426,7 +466,10 @@ element('remove-book').addEventListener('close', event => {
     saveLocations();
     displayShelf();
 });
-element('search').oninput = displayShelf;
+element('search').oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(displayShelf, 120);
+};
 for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = () => {
     category = tab.dataset.category;
     for (const item of document.querySelectorAll('[data-category]')) item.setAttribute('aria-pressed', String(item === tab));

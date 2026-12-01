@@ -9,12 +9,12 @@ const modules = [
 let sourcePromise;
 
 export async function createUpscaleWorker() {
-    sourcePromise ??= Promise.all(modules.map(async path => {
+    if (!sourcePromise) sourcePromise = Promise.all(modules.map(async path => {
         const response = await fetch(path);
         if (!response.ok) throw new Error('Cannot load enhancement module');
         return (await response.text()).replace(/^import .*;\s*$/gm, '').replace(/^export \{.*\};\s*$/gm, '');
     })).then(parts => parts.slice(0, -1).join('\n') +
-        '\nconst UpscaleCNN = Anime4K_Upscale_CNN_x2_S;\n' + parts.at(-1));
+        '\nconst UpscaleCNN = Anime4K_Upscale_CNN_x2_S;\n' + parts[parts.length - 1]);
     const source = await sourcePromise;
     const url = URL.createObjectURL(new Blob([source], { type:'text/javascript' }));
     try {

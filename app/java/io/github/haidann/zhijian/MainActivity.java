@@ -3,16 +3,19 @@ package io.github.haidann.zhijian;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.util.LruCache;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -43,9 +46,14 @@ public final class MainActivity extends Activity {
     private static final int FOLDER = 12;
     private static final String RESTORE_VIEW = "pendingView";
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
+    private final Object pdfLock = new Object();
+    private final LruCache<String, byte[]> pdfPages = new LruCache<String, byte[]>(16 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, byte[] value) { return value.length; }
+    };
     private WebView web;
     private FrameLayout surface;
     private Library library;
+    private SharedPreferences readingState;
     private boolean readerReady;
     private boolean reading;
     private boolean darkTheme;
@@ -56,6 +64,8 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         library = new Library(this);
+        imports.execute(library::cleanInterruptedWrites);
+        readingState = getSharedPreferences("reading_state", MODE_PRIVATE);
         surface = new FrameLayout(this);
         surface.setBackgroundColor(Color.rgb(247, 242, 231));
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -67,17 +77,28 @@ public final class MainActivity extends Activity {
                 return insets;
             });
         }
-        web = new WebView(this);
-        web.setBackgroundColor(Color.TRANSPARENT);
-        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        WebSettings settings = web.getSettings();
+        setContentView(surface);
+        createWebView();
+        acceptView(state == null ? getIntent() : state.getParcelable(RESTORE_VIEW));
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
+    }
+
+    private void createWebView() {
+        WebView view = new WebView(this);
+        web = view;
+        view.setBackgroundColor(Color.TRANSPARENT);
+        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        web.setWebViewClient(new WebViewClient() {
+        view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !HOME.equals(request.getUrl().toString());
@@ -85,19 +106,37 @@ public final class MainActivity extends Activity {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return localResource(request.getUrl());
+                return "GET".equals(request.getMethod()) ? localResource(request.getUrl()) : missing();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view != web) return true;
+                readerReady = false;
+                reading = false;
+                destroyWebView();
+                applySystemBars();
+                imports.execute(library::cancelTransfers);
+                surface.post(() -> {
+                    if (isFinishing() || isDestroyed() || web != null) return;
+                    createWebView();
+                    Toast.makeText(MainActivity.this, "阅读画面已恢复，可从书架打开并继续阅读。", Toast.LENGTH_LONG).show();
+                });
+                return true;
             }
         });
-        web.addJavascriptInterface(new Bridge(), "PaperAndroid");
-        surface.addView(web, new FrameLayout.LayoutParams(
+        view.addJavascriptInterface(new Bridge(view), "PaperAndroid");
+        surface.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        setContentView(surface);
-        web.loadUrl(HOME);
-        acceptView(state == null ? getIntent() : state.getParcelable(RESTORE_VIEW));
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
-        }
+        view.loadUrl(HOME);
+    }
+
+    private void destroyWebView() {
+        WebView view = web;
+        web = null;
+        if (view == null) return;
+        surface.removeView(view);
+        view.destroy();
     }
 
     @Override
@@ -116,7 +155,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (readerReady) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+        if (readerReady && web != null) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
         applySystemBars();
     }
 
@@ -160,10 +199,11 @@ public final class MainActivity extends Activity {
 
     private void openPendingFile() {
         if (!readerReady || activeView != null || pendingView == null || web == null) return;
+        WebView target = web;
         Intent view = pendingView;
         activeView = view;
         pendingView = null;
-        web.evaluateJavascript("window.paperImportStarted?.()", null);
+        target.evaluateJavascript("window.paperImportStarted?.()", null);
         imports.execute(() -> {
             JSONObject book = null;
             String message = null;
@@ -176,20 +216,23 @@ public final class MainActivity extends Activity {
             String problem = message;
             runOnUiThread(() -> {
                 activeView = null;
-                if (web == null) return;
-                if (pendingView == null) {
-                    if (result != null) web.evaluateJavascript("window.paperExternalOpen?.(" + result + ")", null);
+                if (web == target && pendingView == null) {
+                    if (result != null) target.evaluateJavascript("window.paperExternalOpen?.(" + jsJson(result) + ")", null);
                     else {
-                        web.evaluateJavascript("window.paperImportFinished?.([], ["
-                                + JSONObject.quote(problem) + "])", null);
+                        target.evaluateJavascript("window.paperImportFinished?.([], " + jsJson(new JSONArray().put(problem)) + ")", null);
                         Toast.makeText(this, problem, Toast.LENGTH_LONG).show();
                     }
-                } else if (result != null && result.optBoolean("pendingArchive")) {
-                    library.finishArchive(result.optString("id"), false);
+                } else if (result != null && result.optBoolean("pendingArchive") && !imports.isShutdown()) {
+                    imports.execute(() -> library.cancelArchive(result.optString("id")));
                 }
                 openPendingFile();
             });
         });
+    }
+
+    private static String jsJson(Object value) {
+        return "JSON.parse(" + JSONObject.quote(value.toString())
+                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ")";
     }
 
     private boolean trustedOrigin(Uri uri) {
@@ -222,6 +265,15 @@ public final class MainActivity extends Activity {
     }
 
     private WebResourceResponse pdfResource(File file, String selector) throws IOException {
+        synchronized (pdfLock) {
+            return renderPdf(file, selector);
+        }
+    }
+
+    private WebResourceResponse renderPdf(File file, String selector) throws IOException {
+        String key = file.getAbsolutePath() + '#' + selector;
+        byte[] cached = pdfPages.get(key);
+        if (cached != null) return resource("image/jpeg", new ByteArrayInputStream(cached));
         try (ParcelFileDescriptor source = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
                 PdfRenderer renderer = new PdfRenderer(source.dup())) {
             if ("count".equals(selector)) {
@@ -240,7 +292,9 @@ public final class MainActivity extends Activity {
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
                     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 92, buffer);
-                    return resource("image/jpeg", new ByteArrayInputStream(buffer.toByteArray()));
+                    byte[] image = buffer.toByteArray();
+                    pdfPages.put(key, image);
+                    return resource("image/jpeg", new ByteArrayInputStream(image));
                 } finally {
                     bitmap.recycle();
                 }
@@ -304,7 +358,8 @@ public final class MainActivity extends Activity {
             selected.add(result.getData());
         }
         if (selected.isEmpty()) return;
-        web.evaluateJavascript("window.paperImportStarted?.()", null);
+        WebView target = web;
+        if (target != null) target.evaluateJavascript("window.paperImportStarted?.()", null);
         imports.execute(() -> {
             JSONArray imported = new JSONArray();
             JSONArray problems = new JSONArray();
@@ -316,8 +371,18 @@ public final class MainActivity extends Activity {
                 }
             }
             runOnUiThread(() -> {
-                if (web != null) web.evaluateJavascript("window.paperImportFinished?.("
-                        + imported + "," + problems + ")", null);
+                if (target != null && web == target) {
+                    target.evaluateJavascript("window.paperImportFinished?.("
+                            + jsJson(imported) + "," + jsJson(problems) + ")", null);
+                } else if (!imports.isShutdown()) {
+                    imports.execute(() -> {
+                        for (int i = 0; i < imported.length(); i++) {
+                            JSONObject item = imported.optJSONObject(i);
+                            if (item != null && item.optBoolean("pendingArchive")) library.cancelArchive(item.optString("id"));
+                        }
+                    });
+                    if (readerReady && web != null) web.evaluateJavascript("window.paperLibraryResumed?.()", null);
+                }
             });
         });
     }
@@ -330,9 +395,10 @@ public final class MainActivity extends Activity {
     }
 
     private void goBack() {
-        if (web == null) return;
-        web.evaluateJavascript("Boolean(window.paperBack?.())", result -> {
-            if (!"true".equals(result)) finish();
+        WebView view = web;
+        if (view == null) return;
+        view.evaluateJavascript("Boolean(window.paperBack?.())", result -> {
+            if (web == view && !"true".equals(result)) finish();
         });
     }
 
@@ -345,21 +411,28 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        readerReady = false;
+        library.stopImports();
+        imports.execute(library::cancelTransfers);
         imports.shutdown();
-        library.close();
-        if (web != null) {
-            surface.removeView(web);
-            web.destroy();
-            web = null;
-        }
+        pdfPages.evictAll();
+        destroyWebView();
     }
 
     final class Bridge {
+        private final WebView owner;
+
+        Bridge(WebView owner) { this.owner = owner; }
+
         @JavascriptInterface public String books() { return library.list(); }
         @JavascriptInterface public boolean saveCover(String id, String base64) { return library.saveCover(id, base64); }
-        @JavascriptInterface public boolean beginConversion(String id) { return library.beginConversion(id); }
-        @JavascriptInterface public boolean conversionPage(String id, String name) { return library.conversionPage(id, name); }
-        @JavascriptInterface public boolean conversionChunk(String id, String chunk) { return library.conversionChunk(id, chunk); }
+        @JavascriptInterface public boolean beginConversion(String id, int count) { return library.beginConversion(id, count); }
+        @JavascriptInterface public boolean conversionPage(String id, int page, String suffix, long size) {
+            return library.conversionPage(id, page, suffix, size);
+        }
+        @JavascriptInterface public boolean conversionChunk(String id, int page, long offset, String chunk) {
+            return library.conversionChunk(id, page, offset, chunk);
+        }
         @JavascriptInterface public String finishConversion(String id, String direction, boolean accepted) {
             return library.finishConversion(id, direction, accepted);
         }
@@ -368,11 +441,27 @@ public final class MainActivity extends Activity {
             return book == null ? null : book.toString();
         }
         @JavascriptInterface public boolean deleteBook(String id) { return library.remove(id); }
-        @JavascriptInterface public void selectFiles() { runOnUiThread(() -> choose(false)); }
-        @JavascriptInterface public void selectFolder() { runOnUiThread(() -> choose(true)); }
+        @JavascriptInterface public void selectFiles() { runOnUiThread(() -> { if (web == owner) choose(false); }); }
+        @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
+
+        @JavascriptInterface public String restoreState(String key) {
+            return stateLimit(key) == 0 ? null : readingState.getString(key, null);
+        }
+
+        @JavascriptInterface public boolean storeState(String key, String value) {
+            if (value == null || value.isEmpty() || value.length() > stateLimit(key)) return false;
+            readingState.edit().putString(key, value).apply();
+            return true;
+        }
+
+        private int stateLimit(String key) {
+            if ("paper.locations".equals(key)) return 512 * 1024;
+            return "paper.preferences".equals(key) ? 4096 : 0;
+        }
 
         @JavascriptInterface public void setReading(boolean enabled) {
             runOnUiThread(() -> {
+                if (web != owner) return;
                 reading = enabled;
                 applySystemBars();
             });
@@ -381,6 +470,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void readyForFiles() {
             runOnUiThread(() -> {
+                if (web != owner) return;
                 readerReady = true;
                 openPendingFile();
             });
@@ -391,6 +481,7 @@ public final class MainActivity extends Activity {
             if (backgroundHex == null || !backgroundHex.matches("#[0-9a-fA-F]{6}")) return;
             int background = Color.parseColor(backgroundHex);
             runOnUiThread(() -> {
+                if (web != owner) return;
                 surface.setBackgroundColor(background);
                 getWindow().setStatusBarColor(background);
                 getWindow().setNavigationBarColor(background);

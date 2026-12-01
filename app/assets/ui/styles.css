@@ -77,12 +77,13 @@ h1,h2,h3,p { margin:0; }
 .reading-area { position:relative; min-height:0; min-width:0; }
 #surface { height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:none; }
 #surface.horizontal,#surface.vertical { color:var(--text); }
-#surface.vertical { direction:rtl; overflow-y:hidden; }
+#surface.vertical { --column-gutter:20px; direction:rtl; overflow-y:hidden; }
 #surface.horizontal { overflow-x:hidden; }
+#surface.continuous,#surface.strip-surface { overflow-anchor:none; }
 .novel { font-family:"Noto Serif CJK TC","Noto Serif CJK SC",serif; font-size:var(--reading-size); line-height:var(--leading); word-break:normal; overflow-wrap:break-word; line-break:strict; }
 .novel.horizontal { max-width:760px; margin:0 auto; padding:22px clamp(18px,6vw,48px) 28px; }
 .novel.continuous { max-width:760px; margin:0 auto; padding:22px clamp(18px,6vw,48px) 28px; }
-.novel.vertical { direction:ltr; writing-mode:vertical-rl; text-orientation:mixed; height:100%; width:max-content; min-width:100%; padding:16px 20px; }
+.novel.vertical { direction:ltr; writing-mode:vertical-rl; text-orientation:mixed; height:100%; width:max-content; min-width:100%; padding:16px var(--column-gutter); }
 .novel :is(p,blockquote,ul,ol,h1,h2,h3,h4,h5,h6) { margin-block:0 .8em; }
 .novel p { text-indent:2em; }
 .novel :is(h1,h2,h3,h4,h5,h6) { line-height:1.3; font-size:1.18em; font-weight:750; }
@@ -117,9 +118,9 @@ h1,h2,h3,p { margin:0; }
 @keyframes page-next { from { transform:translateX(8px); } to { transform:translateX(0); } }
 @keyframes page-previous { from { transform:translateX(-8px); } to { transform:translateX(0); } }
 @media (prefers-reduced-motion:reduce) { .comic-page.turn-next img,.comic-page.turn-previous img { animation:none; } }
-.strip { color:#eee; min-height:100%; }
+.strip { position:relative; color:#eee; min-height:100%; }
 .strip figure { min-height:140px; margin:0; display:grid; align-items:center; }
-.strip figure img { width:100%; height:auto; }
+.strip figure img { width:100%; height:100%; object-fit:contain; }
 .page-error { color:#eee; text-align:center; align-self:center; }
 
 dialog { width:min(100% - 24px,495px); max-height:min(85%,680px); border:1px solid var(--line); border-radius:17px; background:var(--card); color:var(--text); padding:16px; box-shadow:0 18px 58px #0004; }

@@ -144,6 +144,20 @@ indexes = (kf8_index([(1, 1), (6, 2)], skels)
 with ZipFile(output / "strip-resume.cbz", "w") as archive:
     archive.writestr("1.png", png(360, (30, 150, 80), height=12000))
     archive.writestr("2.png", files["2.png"])
+
+# The oversized case needs only a header to verify rejection before image decoding.
+large_header = bytearray(files["1.png"][:33])
+pack_into(">II", large_header, 16, 20000, 20000)
+pack_into(">I", large_header, 29, crc32(large_header[12:29]))
+with ZipFile(output / "qa-size-guard.cbz", "w", ZIP_DEFLATED) as archive:
+    archive.writestr("1.png", large_header)
+    archive.writestr("2.png", files["2.png"])
+
+scan = png(4000, (233, 219, 198), height=6000)
+with ZipFile(output / "qa-strip-window.cbz", "w", ZIP_DEFLATED) as archive:
+    for page in range(1, 301):
+        archive.writestr(f"{page:04}.png", scan)
+
 with ZipFile(output / "plain-files.zip", "w") as archive:
     archive.writestr("note.txt", "No comic pages in this archive.")
 
@@ -226,3 +240,25 @@ with ZipFile(output / "旧版带封面.epub", "w", ZIP_DEFLATED) as archive:
     archive.writestr("電子 書/chapter one.xhtml", legacy_one.encode("utf-16"))
     archive.writestr("電子 書/chapter-two.xhtml", legacy_two)
 (output / "EPUB后缀兼容.equb").write_bytes((output / "旧版带封面.epub").read_bytes())
+
+anchor_opf = opf.replace('<item id="image"', '''
+<item id="middle" href="middle.xhtml" media-type="application/xhtml+xml"/>
+<item id="end" href="end.xhtml" media-type="application/xhtml+xml"/>
+<item id="image"''').replace('<itemref idref="content"/>',
+                              '<itemref idref="content"/><itemref idref="middle"/><itemref idref="end"/>')
+
+
+def anchor_chapter(title, body):
+    return ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>' + title +
+            '</title></head><body><h1>' + title + '</h1>' + body + '</body></html>')
+
+
+with ZipFile(output / "qa-illustrated-anchor.epub", "w", ZIP_DEFLATED) as archive:
+    archive.writestr("mimetype", "application/epub+zip", compress_type=ZIP_STORED)
+    archive.writestr("META-INF/container.xml", xml_root)
+    archive.writestr("OEBPS/book.opf", anchor_opf)
+    archive.writestr("OEBPS/nav.xhtml", nav)
+    archive.writestr("OEBPS/chapter.xhtml", anchor_chapter("第一章 回程", '<img src="image.png" alt="插图" />' * 3))
+    archive.writestr("OEBPS/middle.xhtml", anchor_chapter("第二章 山坡", '<p>山茶花开了，来往的旅人沿着河堤慢慢走着。</p>' * 72))
+    archive.writestr("OEBPS/end.xhtml", anchor_chapter("第三章 归家", '<p>到家了。</p>' * 32))
+    archive.writestr("OEBPS/image.png", png(600, (90, 107, 145), height=1200))

@@ -1,15 +1,15 @@
 import DOMPurify from './vendor/purify.es.mjs';
+import { chapterImages, IMAGE_LIMIT } from './image-budget.js';
 
 export const NOVELS = new Set(['mobi', 'azw3', 'epub', 'txt']);
 export const COMICS = new Set(['cbz', 'zip', 'cbr', 'rar', 'cb7', '7z', 'pdf', 'folder']);
 const PAGE_LIMIT = 4000;
-const IMAGE_LIMIT = 36 * 1024 * 1024;
 const TEXT_LIMIT = 32 * 1024 * 1024;
 const archiveSizes = new Intl.Collator('zh-Hans', { numeric: true, sensitivity: 'base' });
 const allowedImages = { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp',
     gif:'image/gif', avif:'image/avif' };
 
-export const extension = name => name.split('.').at(-1).toLowerCase();
+export const extension = name => name.slice(name.lastIndexOf('.') + 1).toLowerCase();
 export const bookFormat = name => {
     const suffix = extension(name);
     return suffix === 'equb' ? 'epub' : suffix;
@@ -17,9 +17,10 @@ export const bookFormat = name => {
 export const bookTitle = item => item.format === 'folder' ? item.name : item.name.replace(/\.[^.]+$/, '');
 export const labelFormat = item => item.format === 'folder' ? '图片' : item.format.toUpperCase();
 
-const imageType = name => allowedImages[extension(name)];
+const imageType = name => Object.prototype.hasOwnProperty.call(allowedImages, extension(name))
+    ? allowedImages[extension(name)] : undefined;
 const localPath = path => {
-    const parts = path.replaceAll('\\', '/').split('/');
+    const parts = path.replace(/\\/g, '/').split('/');
     return parts.length > 0 && parts.every(part => part && !part.startsWith('.') &&
         !['__MACOSX', '__proto__', 'prototype', 'constructor'].includes(part));
 };
@@ -32,9 +33,9 @@ function sortedPages(entries) {
     return pages;
 }
 
-async function packedImage(file, path) {
+function packedImage(file, path) {
     if (file.size > IMAGE_LIMIT) throw new Error('图片文件过大');
-    return URL.createObjectURL(new Blob([file], { type: imageType(path) }));
+    return file.slice(0, file.size, imageType(path));
 }
 
 async function fromZip(file) {
@@ -44,13 +45,13 @@ async function fromZip(file) {
     try {
         const entries = (await reader.getEntries()).filter(entry => !entry.directory);
         const pages = sortedPages(entries.map(entry => ({ path: entry.filename, entry })));
+        if (pages.some(({ entry }) => entry.encrypted)) throw new Error('此压缩包需要密码。');
         return {
             pages,
             load: async index => {
                 const { path, entry } = pages[index];
-                if (entry.encrypted) throw new Error('此压缩包需要密码');
                 if (entry.uncompressedSize > IMAGE_LIMIT) throw new Error('图片文件过大');
-                return packedImage(await entry.getData(new BlobWriter(imageType(path))), path);
+                return packedImage(await entry.getData(new BlobWriter(imageType(path)), { checkSignature:true }), path);
             },
             dispose: () => reader.close(),
         };
@@ -115,7 +116,7 @@ export async function openComic(item, getFile) {
 
 function splitTxt(text) {
     const chapters = [];
-    const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
+    const lineBreak = /\r\n|[\r\n]/g;
     let heading = '';
     let paragraphs = [];
     let size = 0;
@@ -125,20 +126,25 @@ function splitTxt(text) {
         paragraphs = [];
         size = 0;
     };
-    for (const line of lines) {
-        const value = line.trim();
+    for (let start = 0; start <= text.length;) {
+        const next = lineBreak.exec(text);
+        const value = text.slice(start, next ? next.index : text.length).trim();
+        start = next ? lineBreak.lastIndex : text.length + 1;
         if (!value) continue;
-        if (value.length < 64 && /^(?:第[\d〇零一二三四五六七八九十百千萬万兩两上中下]+[章节節回卷部篇集幕話话]|(?:序章|楔子|尾声|尾聲|后记|後記|番外)(?:$|[\s：:]|\d))/.test(value)) {
+        if (value.length < 64 && /^(?:第\s*[\d０-９〇零一二三四五六七八九十百千萬万兩两上中下]+\s*[章节節回卷部篇集幕話话]|(?:序章|楔子|尾声|尾聲|后记|後記|番外)(?:$|[\s：:]|\d))/.test(value)) {
             push();
             heading = value;
             continue;
         }
-        const characters = Array.from(value);
-        for (let index = 0; index < characters.length; index += 6000) {
+        for (let index = 0; index < value.length;) {
             if (size >= 8500) push();
-            const part = characters.slice(index, index + 6000).join('');
+            let end = Math.min(index + 6000, value.length);
+            const nextCode = value.charCodeAt(end);
+            if (nextCode >= 0xdc00 && nextCode <= 0xdfff) end++;
+            const part = value.slice(index, end);
             paragraphs.push(part);
             size += part.length;
+            index = end;
         }
     }
     push();
@@ -160,6 +166,7 @@ function decodeTxt(buffer, encoding) {
 async function openTxt(source, encoding) {
     if (source.size > TEXT_LIMIT) throw new Error('TXT 超过 32 MB。请分卷导入。');
     const chapters = splitTxt(decodeTxt(await source.arrayBuffer(), encoding));
+    if (!chapters.length) throw new Error('这份 TXT 没有可阅读的正文。');
     return {
         sections: chapters,
         toc: chapters.map(({ title }, index) => ({ label: title, index })),
@@ -193,7 +200,8 @@ export function safeContent(raw, contentType) {
 function sanitizeBody(body) {
     const fragment = DOMPurify.sanitize(body.innerHTML, {
         RETURN_DOM_FRAGMENT:true, ALLOWED_TAGS:permittedTags,
-        ALLOWED_ATTR:['src','alt','id','href','colspan','rowspan'],
+        ALLOWED_ATTR:['src','alt','id','href','colspan','rowspan','width','height'],
+        ADD_URI_SAFE_ATTR:['width','height','colspan','rowspan'],
         ALLOW_DATA_ATTR:false, ALLOW_ARIA_ATTR:false,
         ALLOWED_URI_REGEXP:/^(?:#|blob:|data:image\/(?:jpeg|png|gif|webp|avif);base64,)/i,
     });
@@ -208,6 +216,10 @@ function sanitizeBody(body) {
     }
     for (const element of fragment.querySelectorAll('img')) {
         if (!safeImage(element.getAttribute('src') || '')) element.remove();
+        for (const dimension of ['width','height']) {
+            const value = element.getAttribute(dimension);
+            if (!/^[1-9]\d{0,4}$/.test(value || '') || Number(value) > 16_384) element.removeAttribute(dimension);
+        }
     }
     return fragment;
 }
@@ -266,13 +278,18 @@ export async function openNovel(item, getFile, encoding) {
                 const section = sections[index];
                 if (!section) throw new Error('未找到这个章节。');
                 if (epub) {
-                    const { body, document } = await epub.readBody(section);
-                    const anchor = target && book.resolveHref(target.href)?.anchor(document);
-                    const fragment = sanitizeBody(body);
-                    if (!fragment.textContent.trim() && !fragment.querySelector('img')) {
-                        throw new Error('这一章没有可显示的正文或图片。');
+                    const { body, document, release } = await epub.readBody(section);
+                    try {
+                        const anchor = target && book.resolveHref(target.href)?.anchor(document);
+                        const fragment = sanitizeBody(body);
+                        if (!fragment.textContent.trim() && !fragment.querySelector('img')) {
+                            throw new Error('这一章没有可显示的正文或图片。');
+                        }
+                        return { fragment, anchorId:anchor?.id, release };
+                    } catch (error) {
+                        release();
+                        throw error;
                     }
-                    return { fragment, anchorId:anchor?.id };
                 }
                 if (!rawDocuments.has(index)) {
                     const url = await section.load();
@@ -283,6 +300,11 @@ export async function openNovel(item, getFile, encoding) {
                 }
                 const { raw, type } = rawDocuments.get(index);
                 const fragment = safeContent(raw, type);
+                const images = chapterImages();
+                for (const node of fragment.querySelectorAll('img')) {
+                    const src = node.getAttribute('src');
+                    if (!await images.set(node, src, () => src)) node.remove();
+                }
                 let anchorId;
                 if (target?.href) {
                     try {
@@ -293,7 +315,7 @@ export async function openNovel(item, getFile, encoding) {
                         // The chapter is still readable when a single link cannot be resolved.
                     }
                 }
-                return { fragment, anchorId };
+                return { fragment, anchorId, release:images.release };
             },
             dispose: epub?.dispose ?? (() => book.destroy?.()),
         };

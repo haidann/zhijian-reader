@@ -74,6 +74,7 @@ export async function openMobiComic(book, pageLimit, imageLimit) {
             if (body.textContent.replace(/\s/g, '').length > 24) return;
         }
         pages.push(...await collectPages(body, book, flows));
+        // Unmarked books with no image in their first eight sections are treated as novels.
         if (!comic && !fixed && offset === 7 && !pages.length) return;
         if (pages.length > pageLimit) {
             if (!comic && !fixed) return;
@@ -93,7 +94,7 @@ export async function openMobiComic(book, pageLimit, imageLimit) {
             if (image.size > imageLimit) throw new Error('图片文件过大');
             const type = await imageType(image);
             if (!type) throw new Error('MOBI 的这一页图片格式无法显示。');
-            return URL.createObjectURL(image.slice(0, image.size, type));
+            return image.slice(0, image.size, type);
         },
         dispose: () => book.destroy?.(),
     };

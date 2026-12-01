@@ -1,30 +1,15 @@
 import { NOVELS, openComic, openNovel } from './formats.js';
+import { prepareImage } from './image-budget.js';
 
 async function thumbnail(source) {
-    const image = new Image();
-    const url = typeof source === 'string' ? source : URL.createObjectURL(source);
-    image.src = url;
-    try {
-        await image.decode();
-        if (!image.naturalWidth || !image.naturalHeight) return null;
-        const scale = Math.min(1, 240 / image.naturalWidth, 360 / image.naturalHeight);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const context = canvas.getContext('2d', { alpha:false });
-        context.fillStyle = 'white';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        return await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .85));
-    } finally {
-        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-    }
+    const { blob } = await prepareImage(source, { maxWidth:240, maxHeight:360, maxPixels:86400, type:'image/jpeg' });
+    return blob;
 }
 
 async function readCover(item, getFile) {
     const engine = NOVELS.has(item.format) ? await openNovel(item, getFile, 'auto') : await openComic(item, getFile);
     try {
-        const cover = await engine.cover?.().catch(() => null);
+        const cover = await Promise.resolve().then(() => engine.cover?.()).catch(() => null);
         if (cover?.size) {
             const image = await thumbnail(cover).catch(() => null);
             if (image) return image;

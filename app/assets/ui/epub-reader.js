@@ -1,7 +1,7 @@
 import { EPUB } from './vendor/foliate/epub.js';
+import { chapterImages, IMAGE_LIMIT } from './image-budget.js';
 
 const TEXT_LIMIT = 12 * 1024 * 1024;
-const IMAGE_LIMIT = 36 * 1024 * 1024;
 const EPUB_ORIGIN = 'https://epub.invalid';
 const rasterTypes = {
     jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp',
@@ -14,7 +14,7 @@ function decodePath(path) {
 }
 
 function normalize(path) {
-    return path.replaceAll('\\', '/').replace(/^(?:\.\/|\/)+/, '').normalize('NFC');
+    return path.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '').normalize('NFC');
 }
 
 function pathFor(href, base) {
@@ -29,8 +29,8 @@ function pathFor(href, base) {
 
 function imageType(path, type) {
     if (Object.values(rasterTypes).includes(type)) return type;
-    const suffix = path.split('.').at(-1).toLowerCase();
-    return Object.hasOwn(rasterTypes, suffix) ? rasterTypes[suffix] : undefined;
+    const suffix = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(rasterTypes, suffix) ? rasterTypes[suffix] : undefined;
 }
 
 async function decodeText(file) {
@@ -64,15 +64,12 @@ export async function openEpub(source) {
     const { configure, ZipReader, BlobReader, BlobWriter } = await import('./vendor/foliate/vendor/zip.js');
     configure({ useWebWorkers:false });
     const zip = new ZipReader(new BlobReader(source));
-    const objectURLs = new Map();
     let book;
     let closed = false;
     const dispose = () => {
         if (closed) return;
         closed = true;
         book?.destroy();
-        objectURLs.forEach(pending => pending.then(url => { if (url) URL.revokeObjectURL(url); }, () => {}));
-        objectURLs.clear();
         return zip.close();
     };
     try {
@@ -103,15 +100,6 @@ export async function openEpub(source) {
             const type = imageType(path, manifest.get(path)?.mediaType);
             if (type && entryFor(path)) return { path, type };
         };
-        const imageURL = ({ path, type }) => {
-            if (!objectURLs.has(path)) {
-                const pending = Promise.resolve(loadBlob(path, type)).then(blob => {
-                    if (blob && !closed) return URL.createObjectURL(blob);
-                });
-                objectURLs.set(path, pending);
-            }
-            return objectURLs.get(path);
-        };
         const readBody = async section => {
             const path = section.id;
             const type = manifest.get(normalize(decodePath(path)))?.mediaType;
@@ -122,39 +110,43 @@ export async function openEpub(source) {
             const doc = raw ? parseChapter(raw, type) : new DOMParser().parseFromString('', 'text/html');
             const body = doc.body ?? doc.getElementsByTagNameNS('*', 'body')[0];
             const output = body ?? new DOMParser().parseFromString('', 'text/html').body;
-            if (!body && doc.documentElement?.localName === 'svg') {
-                const link = [...doc.getElementsByTagNameNS('*', 'image')]
-                    .map(node => findImage(imageReference(node), path)).find(Boolean);
-                const url = await (link || image ? imageURL(link ?? image) : null);
-                if (url) {
+            const images = chapterImages();
+            const setImage = (node, target) => images.set(node, target.path, () => loadBlob(target.path, target.type));
+            try {
+                if (!body && doc.documentElement?.localName === 'svg') {
+                    const link = [...doc.getElementsByTagNameNS('*', 'image')]
+                        .map(node => findImage(imageReference(node), path)).find(Boolean);
                     const node = output.ownerDocument.createElement('img');
-                    node.src = url;
-                    output.append(node);
-                }
-            } else if (image && !raw) {
-                const node = doc.createElement('img');
-                node.src = await imageURL(image);
-                output.append(node);
-            } else {
-                const images = [...output.getElementsByTagNameNS('*', 'img'),
-                    ...output.getElementsByTagNameNS('*', 'image')];
-                await Promise.all(images.map(async node => {
-                    const href = imageReference(node);
-                    const target = findImage(href, path);
-                    const url = target ? await imageURL(target).catch(() => null)
-                        : /^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(href ?? '') ? href : null;
-                    if (!url) return node.remove();
-                    if (node.localName === 'img') node.setAttribute('src', url);
-                    else {
-                        const replacement = doc.createElementNS('http://www.w3.org/1999/xhtml', 'img');
-                        replacement.setAttribute('src', url);
-                        const svg = node.closest('svg');
-                        if (svg?.getElementsByTagNameNS('*', 'image').length === 1) svg.replaceWith(replacement);
-                        else node.replaceWith(replacement);
+                    if ((link || image) && await setImage(node, link ?? image)) output.append(node);
+                } else if (image && !raw) {
+                    const node = output.ownerDocument.createElement('img');
+                    if (await setImage(node, image)) output.append(node);
+                } else {
+                    const elements = [...output.getElementsByTagNameNS('*', 'img'),
+                        ...output.getElementsByTagNameNS('*', 'image')];
+                    for (const node of elements) {
+                        if (closed) break;
+                        const href = imageReference(node);
+                        const target = findImage(href, path);
+                        const replacement = node.localName === 'img' ? node
+                            : doc.createElementNS('http://www.w3.org/1999/xhtml', 'img');
+                        const embedded = /^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(href ?? '');
+                        const loaded = target ? await setImage(replacement, target)
+                            : embedded && await images.set(replacement, href, () => href);
+                        if (!loaded) node.remove();
+                        else if (node !== replacement) {
+                            const svg = node.closest('svg');
+                            if (svg?.getElementsByTagNameNS('*', 'image').length === 1) svg.replaceWith(replacement);
+                            else node.replaceWith(replacement);
+                        }
                     }
-                }));
+                }
+                if (closed) throw new Error('EPUB 已关闭。');
+                return { body:output, document:doc, release:images.release };
+            } catch (error) {
+                images.release();
+                throw error;
             }
-            return { body:output, document:doc };
         };
 
         const cover = async () => {

@@ -1,6 +1,6 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.6](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.6)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 离线漫画和小说阅读器。[下载 v0.2.7](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.7)
 
 ## 试读
 

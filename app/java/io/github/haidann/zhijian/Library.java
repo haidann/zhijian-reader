@@ -6,7 +6,11 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Base64;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -14,6 +18,7 @@ import org.json.JSONObject;
 
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -24,20 +29,25 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import java.util.zip.Deflater;
 
 final class Library {
     private static final Object PUBLISH_LOCK = new Object();
     private static boolean cleanedStaging;
     private static final long MAX_BYTES = 350L * 1024 * 1024;
+    private static final long MAX_IMAGE_BYTES = 36L * 1024 * 1024;
+    private static final long MAX_METADATA_BYTES = 4L * 1024 * 1024;
     private static final int MAX_COVER_BASE64 = 220000;
     private static final int MAX_IMAGES = 4000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
@@ -48,84 +58,146 @@ final class Library {
     private final ContentResolver resolver;
     private final File root;
     private final Map<String, PendingArchive> pendingArchives = new HashMap<>();
-    private boolean closed;
-    private final Map<String, ZipOutputStream> conversions = new HashMap<>();
+    private volatile boolean closed;
+    private final Map<String, Conversion> conversions = new HashMap<>();
 
-    boolean beginConversion(String id) {
+    private static final class Conversion implements AutoCloseable {
+        final File temp;
+        final FileOutputStream file;
+        final ZipOutputStream zip;
+        final int pages;
+        int page;
+        long remaining;
+        long pageOffset;
+        long bytes;
+        boolean failed;
+
+        Conversion(File temp, int pages) throws IOException {
+            this.temp = temp;
+            this.pages = pages;
+            file = new FileOutputStream(temp);
+            zip = new ZipOutputStream(file);
+            zip.setLevel(Deflater.NO_COMPRESSION);
+        }
+
+        boolean fail() { failed = true; return false; }
+
+        @Override public void close() {
+            try { zip.close(); } catch (IOException ignored) {}
+            temp.delete();
+        }
+    }
+
+    private static boolean validId(String id) { return id != null && ID.matcher(id).matches(); }
+
+    boolean beginConversion(String id, int count) {
+        if (!validId(id) || count < 1 || count > MAX_IMAGES) return false;
         synchronized (PUBLISH_LOCK) {
-            if (closed || !ID.matcher(id).matches() || conversions.containsKey(id)) return false;
+            if (closed || conversions.containsKey(id)) return false;
             File dir = new File(root, id);
             try {
-                if (!new File(dir, "content").isFile()) return false;
-                conversions.put(id, new ZipOutputStream(new FileOutputStream(new File(dir, "converted.tmp"))));
+                String format = readMetadata(dir).optString("format");
+                if (!("mobi".equals(format) || "azw3".equals(format)) || !new File(dir, "content").isFile()) return false;
+                conversions.put(id, new Conversion(new File(dir, "converted.tmp"), count));
                 return true;
-            } catch (IOException error) {
+            } catch (IOException | JSONException error) {
                 return false;
             }
         }
     }
 
-    boolean conversionPage(String id, String name) {
-        synchronized (PUBLISH_LOCK) {
-            ZipOutputStream zip = conversions.get(id);
-            if (zip == null || !name.matches("[0-9]{4}\\.(jpg|png|gif|webp|avif)")) return false;
+    private Conversion conversion(String id) {
+        synchronized (PUBLISH_LOCK) { return validId(id) ? conversions.get(id) : null; }
+    }
+
+    boolean conversionPage(String id, int page, String suffix, long size) {
+        Conversion state = conversion(id);
+        if (state == null) return false;
+        synchronized (state) {
+            if (state.failed || page != state.page + 1 || page > state.pages || state.remaining != 0
+                    || suffix == null || !suffix.matches("jpg|png|gif|webp|avif")
+                    || size < 1 || size > MAX_IMAGE_BYTES || state.bytes + size > MAX_BYTES) return state.fail();
             try {
-                zip.putNextEntry(new ZipEntry(name));
+                state.zip.putNextEntry(new ZipEntry(String.format(Locale.ROOT, "%04d.%s", page, suffix)));
+                state.page = page;
+                state.remaining = size;
+                state.pageOffset = 0;
                 return true;
-            } catch (IOException error) { return false; }
+            } catch (IOException error) { return state.fail(); }
         }
     }
 
-    boolean conversionChunk(String id, String chunk) {
-        synchronized (PUBLISH_LOCK) {
-            ZipOutputStream zip = conversions.get(id);
-            if (zip == null || chunk == null || chunk.length() > 200000) return false;
+    boolean conversionChunk(String id, int page, long offset, String chunk) {
+        Conversion state = conversion(id);
+        if (state == null) return false;
+        synchronized (state) {
+            if (state.failed || page != state.page || offset != state.pageOffset || state.remaining < 1
+                    || chunk == null || chunk.isEmpty() || chunk.length() > 131072) return state.fail();
             try {
-                zip.write(Base64.decode(chunk, Base64.DEFAULT));
+                byte[] bytes = Base64.decode(chunk, Base64.DEFAULT);
+                if (bytes.length < 1 || bytes.length > state.remaining) return state.fail();
+                state.zip.write(bytes);
+                state.remaining -= bytes.length;
+                state.pageOffset += bytes.length;
+                state.bytes += bytes.length;
+                if (state.remaining == 0) state.zip.closeEntry();
                 return true;
-            } catch (IOException | IllegalArgumentException error) { return false; }
+            } catch (IOException | IllegalArgumentException error) { return state.fail(); }
         }
     }
 
     String finishConversion(String id, String direction, boolean accepted) {
-        synchronized (PUBLISH_LOCK) {
-            ZipOutputStream zip = conversions.remove(id);
-            if (zip == null) return null;
+        Conversion state = conversion(id);
+        if (state == null) return null;
+        synchronized (state) {
+            if (conversion(id) != state) return null;
             File dir = new File(root, id);
-            File temp = new File(dir, "converted.tmp");
             File converted = new File(dir, "converted");
             File metadata = new File(dir, "book.json");
             File newMetadata = new File(dir, "book.json.tmp");
             boolean published = false;
+            boolean moved = false;
             try {
-                zip.close();
-                if (!accepted || closed) return null;
-                JSONObject book = new JSONObject(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
+                if (!accepted || state.failed || state.page != state.pages || state.remaining != 0) return null;
+                state.zip.finish();
+                state.file.getFD().sync();
+                state.zip.close();
+                JSONObject book = readMetadata(dir);
                 if (!"mobi".equals(book.optString("format")) && !"azw3".equals(book.optString("format"))) return null;
                 File original = new File(dir, "content");
-                try (InputStream input = new FileInputStream(original)) {
-                    book.put("sourceSha256", sha256(input));
+                String hash = book.optString("contentSha256");
+                if (hash.isEmpty()) {
+                    try (InputStream input = new FileInputStream(original)) { hash = sha256(input); }
                 }
+                book.put("sourceSha256", hash);
+                book.remove("contentSha256");
                 book.put("sourceName", book.getString("name"));
                 book.put("sourceFormat", book.getString("format"));
                 book.put("sourceSize", original.length());
-                Files.move(temp.toPath(), converted.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 book.put("name", book.getString("name").replaceFirst("\\.[^.]+$", "") + ".cbz");
                 book.put("format", "cbz");
-                book.put("size", converted.length());
+                book.put("size", state.temp.length());
                 book.put("contentFile", "converted");
                 if ("rtl".equals(direction) || "ltr".equals(direction)) book.put("direction", direction);
-                Files.write(newMetadata.toPath(), book.toString().getBytes(StandardCharsets.UTF_8));
-                Files.move(newMetadata.toPath(), metadata.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                published = true;
-                new File(dir, "content").delete();
+                writeSynced(newMetadata, book.toString());
+                synchronized (PUBLISH_LOCK) {
+                    if (closed || conversions.get(id) != state) return null;
+                    Files.move(state.temp.toPath(), converted.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                    moved = true;
+                    syncDirectory(dir);
+                    Files.move(newMetadata.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                    published = true;
+                    if (syncPublishedDirectory(dir)) original.delete();
+                }
                 return book.toString();
             } catch (Exception error) {
                 return null;
             } finally {
-                temp.delete();
+                state.fail();
+                state.close();
                 newMetadata.delete();
-                if (!published) converted.delete();
+                if (moved && !published) converted.delete();
+                synchronized (PUBLISH_LOCK) { conversions.remove(id, state); }
             }
         }
     }
@@ -144,12 +216,32 @@ final class Library {
         root = new File(context.getFilesDir(), "books");
         root.mkdirs();
         resolver = context.getContentResolver();
+    }
+
+    void cleanInterruptedWrites() {
         synchronized (PUBLISH_LOCK) {
-            if (!cleanedStaging) {
-                File[] abandoned = root.listFiles(file -> file.getName().startsWith(".")
-                        && ID.matcher(file.getName().substring(1)).matches());
-                if (abandoned != null) for (File file : abandoned) removeTree(file);
-                cleanedStaging = true;
+            if (cleanedStaging) return;
+            cleanedStaging = true;
+        }
+        File[] dirs = root.listFiles(File::isDirectory);
+        if (dirs == null) return;
+        for (File dir : dirs) {
+            String name = dir.getName();
+            if (name.startsWith(".") && validId(name.substring(1).replaceFirst("\\.deleted$", ""))) removeTree(dir);
+            if (!validId(name)) continue;
+            new File(dir, "converted.tmp").delete();
+            new File(dir, "book.json.tmp").delete();
+            new File(dir, "cover.tmp").delete();
+            try {
+                JSONObject book = readMetadata(dir);
+                File original = new File(dir, "content");
+                File converted = new File(dir, "converted");
+                if ("converted".equals(book.optString("contentFile"))) {
+                    if (converted.isFile() && converted.length() == book.optLong("size") && syncPublishedDirectory(dir))
+                        original.delete();
+                } else if (original.isFile() && original.length() == book.optLong("size")) converted.delete();
+            } catch (IOException | JSONException ignored) {
+                // Keep the user's book files available if their index is damaged.
             }
         }
     }
@@ -210,12 +302,14 @@ final class Library {
         boolean pending = false;
         try {
             File content = new File(staging, "content");
-            long size = copy(uri, content, MAX_BYTES);
+            MessageDigest digest = newDigest();
+            long size = copy(uri, content, MAX_BYTES, "txt".equals(format), digest);
             JSONObject book = metadata(id, name, format, size);
+            book.put("contentSha256", digestHex(digest));
             synchronized (PUBLISH_LOCK) {
                 if (closed) throw new IOException("导入已中断");
                 if (reuse) {
-                    JSONObject existing = matchingBook(name, format, size, () -> new FileInputStream(content));
+                    JSONObject existing = matchingDigest(book);
                     if (existing != null) return existing;
                 }
                 if (ARCHIVES.contains(format)) {
@@ -234,41 +328,53 @@ final class Library {
     }
 
     JSONObject finishArchive(String id, boolean accepted) {
-        synchronized (PUBLISH_LOCK) {
-            PendingArchive pending = pendingArchives.remove(id);
-            if (pending == null) return null;
-            File staging = new File(root, "." + id);
-            try {
-                if (!accepted || closed) return null;
+        if (!accepted) {
+            cancelArchive(id);
+            return null;
+        }
+        if (!validId(id)) return null;
+        File staging = new File(root, "." + id);
+        PendingArchive pending = null;
+        try {
+            synchronized (PUBLISH_LOCK) {
+                pending = pendingArchives.remove(id);
+                if (pending == null) return null;
+                if (closed) return null;
                 JSONObject book = pending.book;
                 if (pending.reuse) {
-                    File content = new File(staging, "content");
-                    JSONObject existing = matchingBook(book.getString("name"), book.getString("format"),
-                            book.getLong("size"), () -> new FileInputStream(content));
+                    JSONObject existing = matchingDigest(book);
                     if (existing != null) return existing;
                 }
                 book.remove("pendingArchive");
                 publish(staging, book);
                 return book;
-            } catch (Exception ignored) {
-                return null;
-            } finally {
-                removeTree(staging);
             }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (pending != null) removeTree(staging);
         }
     }
 
-    void close() {
-        synchronized (PUBLISH_LOCK) {
-            closed = true;
-            for (ZipOutputStream zip : conversions.values()) {
-                try { zip.close(); } catch (IOException ignored) {}
-            }
-            conversions.clear();
-            for (String id : pendingArchives.keySet()) removeTree(new File(root, "." + id));
-            pendingArchives.clear();
-        }
+    void cancelArchive(String id) {
+        if (!validId(id)) return;
+        PendingArchive pending;
+        synchronized (PUBLISH_LOCK) { pending = pendingArchives.remove(id); }
+        if (pending != null) removeTree(new File(root, "." + id));
     }
+
+    void cancelTransfers() {
+        List<String> archives;
+        List<String> converting;
+        synchronized (PUBLISH_LOCK) {
+            archives = new ArrayList<>(pendingArchives.keySet());
+            converting = new ArrayList<>(conversions.keySet());
+        }
+        for (String id : archives) cancelArchive(id);
+        for (String id : converting) finishConversion(id, "", false);
+    }
+
+    void stopImports() { closed = true; }
 
     private static String formatForMime(String mime) {
         switch (mime == null ? "" : mime) {
@@ -311,18 +417,24 @@ final class Library {
 
     private JSONObject matchingBook(String name, String format, long size, FileStream source) throws JSONException {
         JSONArray items = new JSONArray(list());
+        String hash = null;
         for (int index = 0; index < items.length(); index++) {
             JSONObject item = items.getJSONObject(index);
-            if (name.equals(item.optString("sourceName")) && format.equals(item.optString("sourceFormat"))
-                    && (size < 0 || size == item.optLong("sourceSize"))) {
-                try (InputStream input = source.open()) {
-                    if (input != null && item.optString("sourceSha256").equals(sha256(input))) return item;
-                } catch (IOException ignored) {}
+            if (item.optBoolean("damaged")) continue;
+            boolean converted = matchesSource(item, name, format, size);
+            boolean sameTitle = matchesBook(item, name, format, size);
+            if (!converted && !sameTitle) continue;
+            String stored = item.optString(converted ? "sourceSha256" : "contentSha256");
+            if (!stored.isEmpty()) {
+                if (hash == null) {
+                    try (InputStream input = source.open()) { hash = input == null ? "" : sha256(input); }
+                    catch (IOException ignored) { hash = ""; }
+                }
+                if (stored.equals(hash)) return item;
+                continue;
             }
-            if ((size >= 0 && size != item.optLong("size")) || !name.equals(item.optString("name"))
-                    || !format.equals(item.optString("format"))) continue;
             try {
-                if (sameFile(source, file(item.getString("id"), "content"))) return item;
+                if (sameTitle && sameFile(source, file(item.getString("id"), "content"))) return item;
             } catch (IOException ignored) {
                 // A book removed or damaged while importing is not a match.
             }
@@ -330,18 +442,56 @@ final class Library {
         return null;
     }
 
+    private JSONObject matchingDigest(JSONObject book) throws JSONException {
+        String name = book.getString("name");
+        String format = book.getString("format");
+        long size = book.getLong("size");
+        String hash = book.getString("contentSha256");
+        JSONArray items = new JSONArray(list());
+        for (int index = 0; index < items.length(); index++) {
+            JSONObject item = items.getJSONObject(index);
+            if (item.optBoolean("damaged")) continue;
+            if ((matchesSource(item, name, format, size) && hash.equals(item.optString("sourceSha256")))
+                    || (matchesBook(item, name, format, size) && hash.equals(item.optString("contentSha256")))) return item;
+        }
+        return null;
+    }
+
+    private static boolean matchesSource(JSONObject item, String name, String format, long size) {
+        return name.equals(item.optString("sourceName")) && format.equals(item.optString("sourceFormat"))
+                && (size < 0 || size == item.optLong("sourceSize", -1));
+    }
+
+    private static boolean matchesBook(JSONObject item, String name, String format, long size) {
+        return name.equals(item.optString("name")) && format.equals(item.optString("format"))
+                && (size < 0 || size == item.optLong("size", -1));
+    }
+
     private static String sha256(InputStream input) throws IOException {
+        MessageDigest digest = newDigest();
+        byte[] buffer = new byte[65536];
+        long size = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            size += count;
+            if (size > MAX_BYTES) throw new IOException("File is too large to compare");
+            digest.update(buffer, 0, count);
+        }
+        return digestHex(digest);
+    }
+
+    private static MessageDigest newDigest() throws IOException {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[65536];
-            int count;
-            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
-            StringBuilder result = new StringBuilder();
-            for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value & 255));
-            return result.toString();
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException error) {
             throw new IOException(error);
         }
+    }
+
+    private static String digestHex(MessageDigest digest) {
+        StringBuilder result = new StringBuilder();
+        for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value & 255));
+        return result.toString();
     }
 
     private static boolean sameFile(FileStream left, File right) throws IOException {
@@ -373,7 +523,10 @@ final class Library {
             if (images.length() == 0) throw new IOException("目录里没有可读取的漫画图片");
             JSONObject book = metadata(id, nameOf(document), "folder", size);
             book.put("pages", images);
-            publish(staging, book);
+            synchronized (PUBLISH_LOCK) {
+                if (closed) throw new IOException("导入已中断");
+                publish(staging, book);
+            }
             return book;
         } finally {
             removeTree(staging);
@@ -402,7 +555,7 @@ final class Library {
                     if (images.length() >= MAX_IMAGES) throw new IOException("图片数量超过 4000 张");
                     String stored = images.length() + "." + format;
                     Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child);
-                    copied += copy(source, new File(target, stored), remaining - copied);
+                    copied += copy(source, new File(target, stored), Math.min(MAX_IMAGE_BYTES, remaining - copied), false, null);
                     images.put(new JSONObject().put("file", stored).put("path", prefix + name));
                 }
             }
@@ -417,11 +570,40 @@ final class Library {
     }
 
     private void publish(File staging, JSONObject book) throws Exception {
-        Files.write(new File(staging, "book.json").toPath(), book.toString().getBytes(StandardCharsets.UTF_8));
-        if (!staging.renameTo(new File(root, book.getString("id")))) throw new IOException("无法保存书籍");
+        writeSynced(new File(staging, "book.json"), book.toString());
+        syncDirectory(staging);
+        Files.move(staging.toPath(), new File(root, book.getString("id")).toPath(), StandardCopyOption.ATOMIC_MOVE);
+        syncPublishedDirectory(root);
     }
 
-    private long copy(Uri uri, File target, long limit) throws IOException {
+    private static void writeSynced(File file, String text) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+    }
+
+    private static void syncDirectory(File dir) throws IOException {
+        try {
+            FileDescriptor fd = Os.open(dir.getPath(), OsConstants.O_RDONLY, 0);
+            try { Os.fsync(fd); }
+            finally { Os.close(fd); }
+        } catch (ErrnoException error) {
+            throw new IOException("无法同步书库数据", error);
+        }
+    }
+
+    private static boolean syncPublishedDirectory(File dir) {
+        try {
+            syncDirectory(dir);
+            return true;
+        } catch (IOException error) {
+            Log.w("ZhijianLibrary", "Could not synchronize the published library directory", error);
+            return false;
+        }
+    }
+
+    private long copy(Uri uri, File target, long limit, boolean allowEmpty, MessageDigest digest) throws IOException {
         long size = 0;
         try (InputStream in = resolver.openInputStream(uri); FileOutputStream out = new FileOutputStream(target)) {
             if (in == null) throw new IOException("文件已移动或无法读取");
@@ -429,12 +611,29 @@ final class Library {
             int count;
             while ((count = in.read(buffer)) != -1) {
                 size += count;
-                if (size > limit) throw new IOException("超过单项 350 MB 测试版导入上限");
+                if (size > limit) throw new IOException("文件超出当前可导入容量（"
+                        + String.format(Locale.ROOT, "%.1f", Math.max(0, limit) / 1048576.0) + " MB）");
                 out.write(buffer, 0, count);
+                if (digest != null) digest.update(buffer, 0, count);
             }
+            if (!allowEmpty && size == 0) throw new IOException("文件为空");
+            out.getFD().sync();
         }
-        if (size == 0) throw new IOException("文件为空");
         return size;
+    }
+
+    private static JSONObject readMetadata(File dir) throws IOException, JSONException {
+        File file = new File(dir, "book.json");
+        if (!file.isFile() || file.length() > MAX_METADATA_BYTES) throw new IOException("Invalid book index");
+        JSONObject book = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        String format = book.getString("format");
+        if (!dir.getName().equals(book.getString("id")) || (!BOOKS.contains(format) && !"folder".equals(format))
+                || book.getString("name").isEmpty() || book.getLong("size") < 0) throw new IOException("Invalid book index");
+        return book;
+    }
+
+    private static File bookContent(File dir, JSONObject book) {
+        return new File(dir, "converted".equals(book.optString("contentFile")) ? "converted" : "content");
     }
 
     String list() {
@@ -442,27 +641,30 @@ final class Library {
         File[] dirs = root.listFiles(file -> file.isDirectory() && ID.matcher(file.getName()).matches());
         if (dirs == null) return items.toString();
         for (File dir : dirs) {
-            try (FileInputStream in = new FileInputStream(new File(dir, "book.json"))) {
-                byte[] bytes = new byte[(int) in.getChannel().size()];
-                int offset = 0;
-                while (offset < bytes.length) {
-                    int count = in.read(bytes, offset, bytes.length - offset);
-                    if (count == -1) break;
-                    offset += count;
+            try {
+                JSONObject book = readMetadata(dir);
+                if ("folder".equals(book.optString("format"))) {
+                    JSONArray pages = book.optJSONArray("pages");
+                    if (pages == null || pages.length() == 0) book.put("damaged", true);
+                } else {
+                    File content = bookContent(dir, book);
+                    if (!content.isFile() || content.length() != book.optLong("size")) book.put("damaged", true);
                 }
-                JSONObject book = new JSONObject(new String(bytes, 0, offset, StandardCharsets.UTF_8));
                 if (new File(dir, "cover.jpg").isFile()) book.put("cover", "image");
                 else if (new File(dir, "cover.none").isFile()) book.put("cover", "none");
                 items.put(book);
             } catch (IOException | JSONException ignored) {
-                // A damaged item must not prevent the rest of the shelf from opening.
+                try {
+                    items.put(metadata(dir.getName(), "索引损坏的书籍 " + dir.getName().substring(0, 8), "unknown", 0)
+                            .put("added", dir.lastModified()).put("cover", "none").put("damaged", true));
+                } catch (JSONException impossible) { throw new AssertionError(impossible); }
             }
         }
         return items.toString();
     }
 
     boolean saveCover(String id, String base64) {
-        if (id == null || !ID.matcher(id).matches()
+        if (!validId(id)
                 || (base64 != null && base64.length() > MAX_COVER_BASE64)) return false;
         File dir = new File(root, id);
         synchronized (PUBLISH_LOCK) {
@@ -476,6 +678,10 @@ final class Library {
                 } else {
                     byte[] jpeg = Base64.decode(base64, Base64.NO_WRAP);
                     if (jpeg.length < 4 || (jpeg[0] & 255) != 255 || (jpeg[1] & 255) != 216) return false;
+                    android.graphics.BitmapFactory.Options size = new android.graphics.BitmapFactory.Options();
+                    size.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, size);
+                    if (size.outWidth < 1 || size.outWidth > 240 || size.outHeight < 1 || size.outHeight > 360) return false;
                     Files.write(temp.toPath(), jpeg);
                     Files.move(temp.toPath(), cover.toPath(), StandardCopyOption.ATOMIC_MOVE);
                 }
@@ -489,24 +695,19 @@ final class Library {
     }
 
     File file(String id, String name) throws IOException {
-        if (!ID.matcher(id).matches() || !name.matches("content|cover\\.jpg|[0-9]{1,4}\\.(jpg|jpeg|png|webp|gif|avif)")) {
+        if (!validId(id) || name == null || !name.matches("content|cover\\.jpg|[0-9]{1,4}\\.(jpg|jpeg|png|webp|gif|avif)")) {
             throw new IOException("Unknown book resource");
         }
-        File file = new File(new File(root, id), name);
-        if ("content".equals(name) && file.isFile()) {
-            File metadata = new File(new File(root, id), "book.json");
+        File dir = new File(root, id);
+        File file = new File(dir, name);
+        if ("content".equals(name)) {
             try {
-                JSONObject book = new JSONObject(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
-                if ("converted".equals(book.optString("contentFile"))) file = new File(new File(root, id), "converted");
-            } catch (IOException | JSONException ignored) {}
-        } else if ("content".equals(name)) {
-            File converted = new File(new File(root, id), "converted");
-            if (converted.isFile()) file = converted;
-        }
-        if ("content".equals(name) && !file.isFile()) {
-            synchronized (PUBLISH_LOCK) {
-                file = pendingArchives.containsKey(id) ? new File(new File(root, "." + id), name)
-                        : new File(new File(root, id), name);
+                file = bookContent(dir, readMetadata(dir));
+            } catch (IOException | JSONException error) {
+                synchronized (PUBLISH_LOCK) {
+                    if (!pendingArchives.containsKey(id)) throw new IOException("Book index unavailable", error);
+                    file = new File(new File(root, "." + id), name);
+                }
             }
         }
         if (!file.isFile()) throw new IOException("Book resource is missing");
@@ -514,10 +715,12 @@ final class Library {
     }
 
     boolean remove(String id) {
-        if (!ID.matcher(id).matches()) return false;
+        if (!validId(id)) return false;
         File dir = new File(root, id);
         File tombstone = new File(root, "." + id + ".deleted");
-        if (!dir.renameTo(tombstone)) return false;
+        synchronized (PUBLISH_LOCK) {
+            if (closed || conversions.containsKey(id) || !dir.renameTo(tombstone)) return false;
+        }
         removeTree(tombstone);
         return true;
     }

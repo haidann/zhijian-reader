@@ -105,7 +105,7 @@ try {
     await page.locator('#back').click();
     console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume and night theme');
 
-    const inputs = (await readdir(fixtures)).filter(name => /\.(txt|epub|equb|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
+    const inputs = (await readdir(fixtures)).filter(name => !name.startsWith('qa-') && /\.(txt|epub|equb|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
     await page.locator('#browser-files').setInputFiles(inputs.map(name => resolve(fixtures, name)));
     const rowFor = title => page.locator('.book-row').filter({ hasText:title });
     for (const [title, width] of [['樣本小說', 82], ['旧版带封面', 62], ['ZIP排序', 62], ['comic-kf8', 75]]) {
@@ -288,7 +288,11 @@ try {
     console.log('PASS old page remains visible until delayed next page is decoded');
 
     const controls = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
-    await controls.addInitScript(() => localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' })));
+    await controls.addInitScript(() => {
+        delete Array.prototype.toReversed;
+        delete Array.prototype.findLast;
+        localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
+    });
     await controls.goto('http://127.0.0.1:' + server.address().port);
     await controls.locator('#browser-files').setInputFiles(resolve(fixtures, 'strip-resume.cbz'));
     await controls.getByRole('button', { name:/strip-resume/ }).filter({ has:controls.locator('strong') }).click();
@@ -331,6 +335,106 @@ try {
     assert.deepEqual(await controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.naturalWidth)), [360, 75]);
     await controls.close();
     console.log('PASS idle controls, center tap, dialog, side taps, double-tap zoom and two-axis panning');
+
+    const stability = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
+    const stabilityErrors = [];
+    stability.on('pageerror', error => stabilityErrors.push(error.message));
+    await stability.addInitScript(() => {
+        const set = Storage.prototype.setItem;
+        Reflect.apply(set, localStorage, ['paper.preferences', JSON.stringify({ upscale:'off' })]);
+        Storage.prototype.setItem = function (key, value) {
+            if (this === localStorage && key.startsWith('paper.')) throw new DOMException('Test quota', 'QuotaExceededError');
+            return Reflect.apply(set, this, [key, value]);
+        };
+        window.PaperAndroid = {
+            books:() => '[]',
+            restoreState:key => sessionStorage.getItem(key),
+            storeState(key, value) { sessionStorage.setItem(key, value); return true; },
+        };
+    });
+    const home = 'http://127.0.0.1:' + server.address().port;
+    const guardId = 'a9010130-89c5-4ef0-b04c-5ca855dd45ad';
+    const scanId = 'a7010130-89c5-4ef0-b04c-5ca855dd45ad';
+    for (const [id, filename] of [[guardId, 'qa-size-guard.cbz'], [scanId, 'qa-strip-window.cbz']]) {
+        await stability.route('**/book/' + id + '/content', route => route.fulfill({
+            path:resolve(fixtures, filename), contentType:'application/octet-stream',
+        }));
+    }
+    const openMockBook = (id, name) => stability.evaluate(({ id, name }) => {
+        window.paperExternalOpen({ id, name, format:'cbz' });
+    }, { id, name });
+    await stability.goto(home);
+    await openMockBook(guardId, 'guard.cbz');
+    await stability.waitForFunction(() => document.querySelector('#reader-message').textContent.includes('图片尺寸过大'));
+    await stability.locator('#next').click();
+    await stability.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await stability.waitForFunction(id => JSON.parse(sessionStorage.getItem('paper.locations'))?.[id]?.position?.index === 1, guardId);
+    await stability.locator('#reader-settings').click();
+    await stability.locator('[data-setting="palette"][data-value="iris"]').click();
+    await stability.locator('[data-close="settings"]').click();
+    await stability.reload();
+    await openMockBook(guardId, 'guard.cbz');
+    await stability.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await stability.locator('#reader-settings').click();
+    assert.equal(await stability.locator('[data-setting="palette"][data-value="iris"]').getAttribute('aria-pressed'), 'true');
+    await stability.locator('[data-setting="comic"][data-value="scroll"]').click();
+    await stability.locator('[data-close="settings"]').click();
+    await openMockBook(scanId, 'scans.cbz');
+    const scanSurface = stability.locator('#surface');
+    const scanFrame = index => stability.locator('.strip [data-page="' + index + '"] img');
+    await scanFrame(0).waitFor();
+    const firstURL = await scanFrame(0).getAttribute('src');
+    for (const index of [60, 160, 299, 0]) {
+        await scanSurface.evaluate((node, page) => {
+            const frame = node.querySelector('[data-page="' + page + '"]');
+            node.scrollTop = page === 299 ? node.scrollHeight : frame.offsetTop;
+        }, index);
+        await scanFrame(index).waitFor({ timeout:20000 });
+        const state = await stability.locator('.strip img').evaluateAll(images => ({
+            loaded:images.length,
+            peakPixels:Math.max(...images.map(image => image.naturalWidth * image.naturalHeight)),
+            bytes:images.reduce((sum, image) => sum + image.naturalWidth * image.naturalHeight * 4, 0),
+        }));
+        assert.ok(state.loaded <= 8 && state.peakPixels <= 4_500_000 && state.bytes <= 56 * 1024 * 1024, JSON.stringify(state));
+    }
+    assert.equal(await stability.evaluate(url => fetch(url).then(() => true, () => false), firstURL), false);
+    console.log('PASS oversized image guard, localStorage quota fallback, and bounded loading in a 300-page scan');
+
+    const anchorId = 'a8010130-89c5-4ef0-b04c-5ca855dd45ad';
+    await stability.route('**/book/' + anchorId + '/content', route => route.fulfill({
+        path:resolve(fixtures, 'qa-illustrated-anchor.epub'), contentType:'application/epub+zip',
+    }));
+    await stability.addInitScript(id => {
+        const prefs = JSON.parse(sessionStorage.getItem('paper.preferences'));
+        const locations = JSON.parse(sessionStorage.getItem('paper.locations'));
+        locations[id] = { position:{ index:1, ratio:.5 }, novel:true };
+        sessionStorage.setItem('paper.preferences', JSON.stringify({ ...prefs, layout:'continuous' }));
+        sessionStorage.setItem('paper.locations', JSON.stringify(locations));
+    }, anchorId);
+    await stability.reload();
+    await stability.evaluate(id => {
+        window.paperExternalOpen({ id, name:'illustrations.epub', format:'epub' });
+    }, anchorId);
+    await stability.waitForFunction(() => {
+        const surface = document.querySelector('#surface');
+        return surface.querySelector('[data-section="1"]') && surface.scrollTop > surface.clientHeight;
+    });
+    const anchorBefore = await scanSurface.evaluate(node => {
+        node.scrollTop = 90;
+        return node.querySelector('[data-section="1"]').getBoundingClientRect().top;
+    });
+    await stability.waitForFunction(() => {
+        const images = [...document.querySelectorAll('[data-section="0"] img')];
+        return images.length === 3 && images.every(image => image.complete && image.naturalHeight === 1200);
+    });
+    const anchorAfter = await stability.locator('[data-section="1"]').evaluate(article => article.getBoundingClientRect().top);
+    assert.ok(Math.abs(anchorBefore - anchorAfter) <= 3, `EPUB anchor moved from ${anchorBefore} to ${anchorAfter}`);
+    const chapterImage = await stability.locator('[data-section="0"] img').first().getAttribute('src');
+    await stability.locator('#back').click();
+    assert.equal(await stability.evaluate(url => fetch(url).then(() => true, () => false), chapterImage), false);
+    assert.deepEqual(stabilityErrors, []);
+    await stability.close();
+    console.log('PASS illustrated EPUB keeps its scroll anchor and releases chapter images on close');
 
     const scaler = await browser.newPage();
     await scaler.goto('http://127.0.0.1:' + server.address().port);
