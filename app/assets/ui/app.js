@@ -128,8 +128,9 @@ const reader = new Reader((book, position, novel, fraction) => {
         saveTimer = setTimeout(saveLocations, 150);
     }
 }, () => {
-    updateSetting('comic', reader.isReversed ? 'spread-rtl' : 'spread-ltr');
-    toast('已合并相邻两页，可在设置中切换阅读模式');
+    if (document.querySelector('dialog[open]')) return;
+    if (reader.isSpread) exitSpread();
+    else openDialog('spread-choice');
 }, () => {
     toast('当前设备暂不支持轻量超分，正在显示原图');
 });
@@ -290,7 +291,7 @@ async function openBook(item) {
     element('reader').classList.remove('controls-hidden');
     element('reader').classList.toggle('comic-reader', !isShelfNovel(item));
     element('seek-preview').hidden = true;
-    await reader.open(item, () => getSource(item), prefs, locations[item.id]?.position);
+    await reader.open(item, () => getSource(item), bookPrefs(), locations[item.id]?.position);
     if (active !== item || !reader.engine) return;
     element('reader').classList.toggle('comic-reader', !reader.isNovel);
     showReaderControls();
@@ -328,6 +329,22 @@ function applyAppearance() {
     bridge?.applyTheme?.(background, dark);
 }
 
+function bookPrefs() { return { ...prefs, comic:locations[active?.id]?.view ?? prefs.comic }; }
+
+function setComicView(view, position = reader.position()) {
+    if (!active || reader.isNovel) return;
+    const record = locations[active.id] || (locations[active.id] = {});
+    record.view = view;
+    saveLocations();
+    applySettings();
+    reader.settings(bookPrefs(), position);
+}
+
+function exitSpread() {
+    const index = reader.isReversed ? reader.lastVisiblePage : reader.index;
+    setComicView('single', { index, ratio:0 });
+}
+
 function applySettings() {
     const root = document.documentElement;
     root.style.setProperty('--reading-size', prefs.font + 'px');
@@ -348,9 +365,9 @@ function applySettings() {
         else if (active) group.hidden = scope !== 'reading' && scope !== (reader.isNovel ? 'novel' : 'comic');
         else group.hidden = (scope === 'general') !== (settingsTab === 'general');
     }
-    for (const choice of document.querySelectorAll('[data-setting]')) {
-        choice.setAttribute('aria-pressed', String(prefs[choice.dataset.setting] === choice.dataset.value));
-    }
+    const selected = active ? bookPrefs() : prefs;
+    for (const choice of document.querySelectorAll('[data-setting]'))
+        choice.setAttribute('aria-pressed', String(selected[choice.dataset.setting] === choice.dataset.value));
     for (const toggle of document.querySelectorAll('[data-toggle]')) toggle.checked = Boolean(prefs[toggle.dataset.toggle]);
     const custom = element('custom-color');
     custom.value = validColor(prefs.customColor) ? prefs.customColor : defaultColor;
@@ -364,10 +381,14 @@ function applySettings() {
 }
 
 function updateSetting(key, value, position) {
+    if (active && key === 'comic' && !reader.isNovel) {
+        if (value === 'single' && reader.isSpread) return exitSpread();
+        return setComicView(value);
+    }
     prefs = { ...prefs, [key]:value };
     applySettings();
     if (active && ['fullscreen','keepAwake','volumeFlip'].includes(key)) syncReaderMode();
-    reader.settings(prefs, position);
+    reader.settings(bookPrefs(), position);
     if (!storeState(PREFS, JSON.stringify(prefs))) toast('本次设置已生效，设备暂时无法保存。');
 }
 
@@ -714,6 +735,11 @@ element('library-settings').onclick = openSettings;
 element('previous').onclick = () => reader.step(-1);
 element('next').onclick = () => reader.step(1);
 element('toc').onclick = contents;
+element('exit-spread').onclick = exitSpread;
+for (const button of document.querySelectorAll('[data-spread]')) button.onclick = () => {
+    element('spread-choice').close();
+    setComicView(button.dataset.spread);
+};
 element('bookmark').onclick = toggleBookmark;
 element('contents-search').oninput = renderContents;
 

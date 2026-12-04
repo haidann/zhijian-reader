@@ -1,9 +1,9 @@
 import { NOVELS, bookTitle, labelFormat, nodeWithText, openNovel, openComic } from './formats.js';
 import { prepareImage } from './image-budget.js';
 import { SectionProgress } from './vendor/foliate/progress.js';
+import { clamp, pageMetrics, pickPitch, coverWidths, snapOffset, pageTarget } from './paging.js';
 import * as OpenCC from './vendor/opencc.js';
 
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const byId = id => document.getElementById(id);
 const surface = byId('surface');
 const STRIP_BYTES = 56 * 1024 * 1024;
@@ -44,6 +44,11 @@ export class Reader {
                 if (!this.isVertical || this.measureVerticalColumns()) this.restore(this.ratio);
             }
         }).observe(surface);
+        document.fonts?.addEventListener('loadingdone', () => {
+            if (!this.isVertical || !this.engine || this.busy || this.turnFrame) return;
+            this.measuredArticle = null;
+            if (this.measureVerticalColumns()) this.restore(this.ratio);
+        });
         this.readingGestures();
     }
 
@@ -56,8 +61,10 @@ export class Reader {
     get isReversed() {
         return this.isVertical || (!this.isNovel && (this.prefs.comic === 'rtl'
             || this.prefs.comic === 'spread-rtl'
-            || (this.prefs.comic === 'auto' && this.engine?.direction === 'rtl')));
+            || (['auto','single'].includes(this.prefs.comic) && this.engine?.direction === 'rtl')));
     }
+    spreadStart(index) { return this.isSpread && index > 0 ? 1 + 2 * Math.floor((index - 1) / 2) : index; }
+    get lastVisiblePage() { return this.isSpread && this.index > 0 ? Math.min(this.count - 1, this.index + 1) : this.index; }
     get chapterName() {
         if (!this.isNovel) return '';
         const toc = this.toc || [];
@@ -120,6 +127,7 @@ export class Reader {
     }
 
     close() {
+        this.cancelPageMotion();
         this.session++;
         this.draw++;
         this.novelLoading = new Set();
@@ -140,12 +148,14 @@ export class Reader {
         this.ratio = 0;
         this.busy = false;
         this.zoom = 1;
+        this.zoomBase = null;
         this.displayedPage = null;
         this.columns = [];
+        this.stride = 0;
         this.measuredArticle = null;
         this.resetImages();
         surface.className = '';
-        surface.style.removeProperty('clip-path');
+        this.edgeCover();
         surface.replaceChildren();
     }
 
@@ -165,8 +175,7 @@ export class Reader {
     prepareComic(index, current, strip) {
         const engine = this.engine;
         const width = surface.clientWidth * (window.devicePixelRatio || 1);
-        const maxWidth = strip ? clamp(width, 480, 1800)
-            : clamp(width * (this.isSpread ? 1 : 2), 800, 3000);
+        const maxWidth = strip ? clamp(width, 480, 1800) : clamp(width * 2, 800, 3000);
         const pending = this.comicQueue.then(async () => {
             if (!current()) throw new Error('Page superseded');
             const source = await engine.load(index);
@@ -210,17 +219,18 @@ export class Reader {
         }
         byId('progress').textContent = !this.count ? '' : this.isNovel
             ? Math.min(100, Math.floor(progress * 100)) + '%'
-            : this.isSpread && this.index + 1 < this.count
-                ? (this.index + 1) + '–' + (this.index + 2) + ' / ' + this.count
+            : this.lastVisiblePage !== this.index
+                ? (this.index + 1) + '–' + (this.lastVisiblePage + 1) + ' / ' + this.count
                 : (this.index + 1) + ' / ' + this.count;
         byId('reader-chapter').textContent = this.isNovel ? convert(this.chapterName, this.prefs.script)
             : this.item && this.count ? labelFormat(this.item) + ' · ' + (this.isStrip ? '条漫' : this.isReversed ? '右起' : '左起') : '';
         byId('bookmark').disabled = !this.engine || !this.count;
         byId('toc').disabled = !this.engine || !this.count;
         byId('toc').textContent = this.isNovel ? '目录' : '跳页';
+        byId('exit-spread').hidden = !this.isSpread || !this.count;
         const next = byId('next');
         const prev = byId('previous');
-        next.disabled = !this.count || ((!this.isNovel && this.index + (this.isSpread ? 2 : 1) >= this.count)
+        next.disabled = !this.count || ((!this.isNovel && this.lastVisiblePage >= this.count - 1)
             || (this.isNovel && this.index === this.count - 1 && (this.extent() < 2 || this.ratio >= .995)));
         prev.disabled = !this.count || (this.index === 0 && (!this.isNovel || this.extent() < 2 || this.ratio <= .005));
         const controls = byId('bookmark');
@@ -270,18 +280,27 @@ export class Reader {
     }
 
     restore(ratio) {
+        this.cancelPageMotion();
         this.ratio = clamp(Number(ratio) || 0, 0, 1);
-        const distance = this.extent() * this.ratio;
-        if (this.isVertical) surface.scrollLeft = -distance;
-        else surface.scrollTop = distance;
-        this.maskVerticalEdges();
+        this.setPageOffset(this.extent() * this.ratio);
+    }
+
+    pageOffset() { return this.isVertical ? Math.max(0, -surface.scrollLeft) : surface.scrollTop; }
+
+    setPageOffset(offset) {
+        if (this.isVertical) surface.scrollLeft = -offset;
+        else surface.scrollTop = offset;
+        this.programmaticOffset = this.pageOffset();
+        this.edgeCover();
     }
 
     measureVerticalColumns() {
         const article = surface.querySelector('.novel.vertical');
         if (!this.isVertical || !article) {
             this.columns = [];
+            this.stride = 0;
             this.measuredArticle = null;
+            this.edgeCover();
             return false;
         }
         const size = surface.clientWidth + 'x' + surface.clientHeight;
@@ -290,7 +309,9 @@ export class Reader {
         this.measureSize = size;
         this.columns = [];
         const edge = surface.getBoundingClientRect().right - surface.scrollLeft;
-        const lineHeight = parseFloat(getComputedStyle(article).lineHeight);
+        const style = getComputedStyle(article);
+        const fontSize = parseFloat(style.fontSize) || 21;
+        const lineHeight = parseFloat(style.lineHeight) || fontSize * 1.8;
         const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
         const segments = [];
@@ -309,49 +330,65 @@ export class Reader {
                 last.end = Math.max(last.end, segment.end);
             else this.columns.push(segment);
         }
+        const pitch = pickPitch(this.columns.map(column => column.start), lineHeight);
+        this.glyph = fontSize;
+        this.stride = pageMetrics({ width:surface.clientWidth, padStart:parseFloat(style.paddingRight) || 0,
+            glyph:fontSize, pitch }).stride;
+        this.edgeCover();
         return true;
     }
 
-    firstColumnAt(offset) {
-        let low = 0;
-        let high = this.columns.length;
-        while (low < high) {
-            const middle = (low + high) >>> 1;
-            if (this.columns[middle].start < offset) low = middle + 1;
-            else high = middle;
-        }
-        return low;
+    edgeCover() {
+        const { left, right } = this.isVertical && this.columns?.length
+            ? coverWidths(this.columns, this.pageOffset(), surface.clientWidth, this.glyph * 1.4)
+            : { left:0, right:0 };
+        byId('edge-cover').style.width = left + 'px';
+        byId('edge-cover-right').style.width = right + 'px';
     }
 
-    maskVerticalEdges() {
-        if (!this.isVertical || !this.columns?.length) {
-            surface.style.removeProperty('clip-path');
-            return;
-        }
-        // A column crossing a screen edge disappears as a whole, so glyphs stay intact.
-        const start = -surface.scrollLeft;
-        const end = start + surface.clientWidth;
-        const right = this.columns[this.firstColumnAt(start) - 1];
-        const left = this.columns[this.firstColumnAt(end) - 1];
-        const leftInset = left?.end > end ? Math.min(surface.clientWidth / 2, end - left.start + 1) : 0;
-        const rightInset = right?.end > start ? Math.min(surface.clientWidth / 2, right.end - start + 1) : 0;
-        surface.style.clipPath = 'inset(0 ' + rightInset + 'px 0 ' + leftInset + 'px)';
+    cancelPageMotion() {
+        clearTimeout(this.settleTimer);
+        clearTimeout(this.turnTimer);
+        cancelAnimationFrame(this.turnFrame);
+        this.turnFrame = 0;
+        surface.classList.remove('turning');
     }
 
-    verticalTurn(offset, direction) {
-        const width = surface.clientWidth;
-        const gap = parseFloat(getComputedStyle(surface).getPropertyValue('--column-gutter')) || 20;
-        if (direction > 0) {
-            const edge = offset + width - gap;
-            const index = this.firstColumnAt(edge);
-            const crossing = this.columns[index - 1];
-            const column = crossing?.end > edge && crossing.start > offset + width / 2
-                ? crossing : this.columns[index];
-            return column ? column.start - gap : offset + width * .91;
-        }
-        const target = offset - width + gap;
-        const column = this.columns[this.firstColumnAt(target)];
-        return column && column.start < offset - width / 2 ? column.start - gap : offset - width * .91;
+    scheduleSettle() {
+        clearTimeout(this.settleTimer);
+        if (this.draggingColumn) return;
+        this.settleTimer = setTimeout(() => {
+            if (this.busy || this.turnFrame || this.draggingColumn || !this.isNovel || this.isNovelContinuous) return;
+            const offset = this.pageOffset();
+            const target = snapOffset(offset, this.extent(), this.isVertical ? this.stride : this.lineHeight());
+            if (Math.abs(target - offset) > 1) this.turnTo(target);
+        }, 220);
+    }
+
+    turnTo(target, animate = this.isVertical) {
+        this.cancelPageMotion();
+        const extent = this.extent();
+        target = clamp(target, 0, extent);
+        const from = this.pageOffset();
+        const motion = animate && Math.abs(target - from) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const finish = () => {
+            this.cancelPageMotion();
+            this.setPageOffset(target);
+            this.ratio = extent ? clamp(this.pageOffset() / extent, 0, 1) : 1;
+            this.persist();
+        };
+        if (!motion) return finish();
+        const start = performance.now();
+        const duration = clamp(150 + Math.abs(target - from) * .25, 170, 340);
+        surface.classList.add('turning');
+        const frame = now => {
+            const time = clamp((now - start) / duration, 0, 1);
+            if (time >= 1) return finish();
+            this.setPageOffset(from + (target - from) * (1 - Math.pow(1 - time, 3)));
+            this.turnFrame = requestAnimationFrame(frame);
+        };
+        this.turnFrame = requestAnimationFrame(frame);
+        this.turnTimer = setTimeout(finish, 420);
     }
 
     scrolled() {
@@ -376,7 +413,8 @@ export class Reader {
                     && Number(last?.dataset.section) < this.count - 1)
                 this.loadNovelNeighbor(Number(last.dataset.section) + 1, false, this.draw);
         } else if (this.isNovel) {
-            this.maskVerticalEdges();
+            if (this.turnFrame) return;
+            this.edgeCover();
             const extent = this.extent();
             const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
             const ratio = extent < 2 ? 1 : clamp(offset / extent, 0, 1);
@@ -384,6 +422,7 @@ export class Reader {
                 this.ratio = ratio;
                 this.persist();
             }
+            if (Math.abs(offset - this.programmaticOffset) > 1) this.scheduleSettle();
         } else if (this.stripFrames && !this.stripRestore && surface.scrollTop !== this.lastStripOffset) {
             this.lastStripOffset = surface.scrollTop;
             this.updateStrip();
@@ -392,7 +431,9 @@ export class Reader {
 
     async show(index, ratio = 0, target = null) {
         if (!this.count) return;
-        this.index = clamp(Math.floor(Number(index) || 0), 0, this.count - 1);
+        this.cancelPageMotion();
+        this.draggingColumn = false;
+        this.index = this.spreadStart(clamp(Math.floor(Number(index) || 0), 0, this.count - 1));
         this.ratio = clamp(Number(ratio) || 0, 0, 1);
         if (this.isStrip && this.stripFrames) {
             this.restoreStrip(this.stripFrames[this.index]);
@@ -465,6 +506,7 @@ export class Reader {
 
     async drawNovel(renderId, index, ratio, target) {
         const { article, result } = await this.makeNovelArticle(index, target, renderId);
+        if (this.isVertical && document.fonts?.status === 'loading') await document.fonts.ready;
         if (this.draw !== renderId) {
             result.release?.();
             return;
@@ -533,6 +575,8 @@ export class Reader {
 
     goToAnchor(element) {
         element.scrollIntoView({ block:'start', inline:'start' });
+        this.programmaticOffset = this.pageOffset();
+        this.edgeCover();
         const start = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
         this.ratio = this.extent() ? clamp(start / this.extent(), 0, 1) : 1;
     }
@@ -556,7 +600,8 @@ export class Reader {
             loading.className = 'page-error comic-page';
             surface.replaceChildren(loading);
         }
-        const indexes = this.isSpread && index + 1 < this.count ? [index, index + 1] : [index];
+        const indexes = this.lastVisiblePage > index ? [index, index + 1] : [index];
+        const pair = indexes.length === 2;
         const images = await Promise.all(indexes.map(async page => {
             const { url } = await this.image(page);
             const image = document.createElement('img');
@@ -568,18 +613,19 @@ export class Reader {
         }));
         if (this.draw !== renderId) return;
         const frame = document.createElement('div');
-        frame.className = 'comic-page' + (this.isSpread ? ' spread' : '');
+        frame.className = 'comic-page' + (pair ? ' spread' : '');
         if (surface.querySelector('.comic-page img') && this.displayedPage !== index) {
             const forward = index > this.displayedPage;
             frame.classList.add(forward === this.isReversed ? 'turn-next' : 'turn-previous');
         }
-        if (this.isSpread) {
+        if (pair) {
             const spread = document.createElement('div');
             spread.className = 'comic-spread';
             spread.append(...(this.isReversed ? images.slice().reverse() : images));
             frame.append(spread);
         } else frame.append(images[0]);
         this.zoom = 1;
+        this.zoomBase = null;
         surface.className = 'comic-surface';
         surface.replaceChildren(frame);
         if (this.upscaledURL) URL.revokeObjectURL(this.upscaledURL);
@@ -628,7 +674,9 @@ export class Reader {
                     this.upscaleUnavailable = true;
                     this.onUpscaleUnavailable?.();
                 }
-                if (!event.data.image || this.draw !== renderId || !image.isConnected || this.zoom > 1.02) return;
+                const canEnhance = () => this.prefs.upscale === 'anime4k' && this.draw === renderId
+                    && image.isConnected && this.zoom <= 1.02;
+                if (!event.data.image || !canEnhance()) return;
                 const stripEntry = this.stripImages.get(Number(image.parentElement.dataset.page));
                 const extraBytes = event.data.image.size + 16 * image.naturalWidth * image.naturalHeight;
                 if (stripEntry && this.stripBytes + extraBytes > STRIP_BYTES) return;
@@ -637,12 +685,14 @@ export class Reader {
                     this.stripBytes += extraBytes;
                     stripEntry.bytes += extraBytes;
                     stripEntry.enhancedURL = url;
+                    stripEntry.enhancedBytes = extraBytes;
                 }
                 const enhanced = new Image();
                 enhanced.src = url;
                 try {
                     await enhanced.decode();
-                    if (this.draw !== renderId || !image.isConnected || this.zoom > 1.02) throw new Error('Page superseded');
+                    if (!canEnhance()) throw new Error('Page superseded');
+                    if (!stripEntry) image.style.setProperty('--base-image-width', image.naturalWidth + 'px');
                     image.src = url;
                     if (!stripEntry) {
                         if (this.isSpread) this.spreadEnhancedURLs.push(url);
@@ -650,10 +700,11 @@ export class Reader {
                     }
                     if (nextImage) this.enhancePage(nextImage, renderId);
                 } catch {
-                    if (stripEntry && image.isConnected) {
+                    if (stripEntry?.enhancedURL === url && image.isConnected) {
                         this.stripBytes -= extraBytes;
                         stripEntry.bytes -= extraBytes;
                         stripEntry.enhancedURL = null;
+                        stripEntry.enhancedBytes = 0;
                     }
                     URL.revokeObjectURL(url);
                 }
@@ -814,9 +865,10 @@ export class Reader {
     }
 
     async step(direction) {
-        if (this.busy || !this.count) return;
+        if (this.busy || this.turnFrame || !this.count) return;
         if (!this.isNovel) {
-            const target = clamp(this.index + direction * (this.isSpread ? 2 : 1), 0, this.count - 1);
+            const target = direction > 0 ? this.lastVisiblePage + 1 : this.spreadStart(this.index - 1);
+            if (target < 0 || target >= this.count) return;
             if (target !== this.index) return this.show(target);
             return;
         }
@@ -829,17 +881,21 @@ export class Reader {
         const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
         const viewport = this.isVertical ? surface.clientWidth : surface.clientHeight;
         if (extent > 2 && ((direction > 0 && offset < extent - 2) || (direction < 0 && offset > 2))) {
-            const target = this.isVertical ? this.verticalTurn(offset, direction) : this.horizontalTurn(offset, viewport, direction);
-            this.restore(clamp(target / extent, 0, 1));
-            this.persist();
+            const target = this.isVertical ? pageTarget(offset, direction, extent, this.stride, viewport)
+                : this.horizontalTurn(offset, viewport, direction);
+            this.turnTo(target);
         } else if (this.index + direction >= 0 && this.index + direction < this.count) {
             await this.show(this.index + direction, direction < 0 ? 1 : 0);
         }
     }
 
-    horizontalTurn(offset, viewport, direction) {
+    lineHeight() {
         const article = surface.firstElementChild;
-        const line = article && parseFloat(getComputedStyle(article).lineHeight) || 34;
+        return article && parseFloat(getComputedStyle(article).lineHeight) || 34;
+    }
+
+    horizontalTurn(offset, viewport, direction) {
+        const line = this.lineHeight();
         const linesPerPage = Math.max(1, Math.floor(viewport / line));
         const lineIndex = direction > 0 ? Math.floor((offset + 1) / line) : Math.ceil((offset - 1) / line);
         return (lineIndex + linesPerPage * direction) * line;
@@ -859,13 +915,23 @@ export class Reader {
         }
         if (this.engine && !this.isNovel && previous.comic !== next.comic) {
             this.stopEnhancement?.();
-            this.resetImages();
+            if ((previous.comic === 'scroll') !== this.isStrip) this.resetImages();
             return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
         if (this.engine && !this.isNovel && previous.upscale !== next.upscale) {
             this.stopEnhancement?.();
             if (this.isStrip) {
-                this.resetImages();
+                for (const entry of this.stripImages.values()) {
+                    if (!entry.enhancedURL) continue;
+                    entry.figure.firstElementChild.src = entry.url;
+                    URL.revokeObjectURL(entry.enhancedURL);
+                    entry.enhancedURL = null;
+                    entry.bytes -= entry.enhancedBytes;
+                    this.stripBytes -= entry.enhancedBytes;
+                    entry.enhancedBytes = 0;
+                }
+                this.updateStrip();
+                return;
             }
             return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
@@ -875,43 +941,78 @@ export class Reader {
         let point = null;
         let pinch = null;
         const comicPage = () => this.item && !this.isNovel && !this.isStrip && surface.querySelector('.comic-page img');
-        const zoomTo = (value, clientX, clientY) => {
-            if (!comicPage()) return;
-            const frame = surface.firstElementChild;
-            const image = this.isSpread ? frame.querySelector('.comic-spread') : comicPage();
-            const before = image.getBoundingClientRect();
-            const x = clamp((clientX - before.left) / Math.max(before.width, 1), 0, 1);
-            const y = clamp((clientY - before.top) / Math.max(before.height, 1), 0, 1);
+        const zoomAnchor = (x, y) => {
+            const frame = comicPage()?.closest('.comic-page');
+            if (!frame) return null;
+            const images = Array.from(frame.querySelectorAll('img'));
+            const image = images.find(item => {
+                const rect = item.getBoundingClientRect();
+                return x >= rect.left && x <= rect.right;
+            }) || images[0];
+            const rect = image.getBoundingClientRect();
+            return { frame, image, x:clamp((x - rect.left) / Math.max(rect.width, 1), 0, 1),
+                y:clamp((y - rect.top) / Math.max(rect.height, 1), 0, 1) };
+        };
+        const zoomTo = (value, clientX, clientY, anchor) => {
+            if (!anchor?.frame.isConnected || anchor.frame !== surface.firstElementChild) return;
+            const { frame, image, x, y } = anchor;
             this.zoom = clamp(value, 1, 3.6);
-            frame.classList.toggle('zoomed', this.zoom > 1.02);
-            frame.style.setProperty('--zoom-width', this.zoom * surface.clientWidth + 'px');
-            if (this.zoom <= 1.02) surface.scrollTo(0, 0);
-            else {
-                const after = image.getBoundingClientRect();
-                surface.scrollLeft += after.left + x * after.width - clientX;
-                surface.scrollTop += after.top + y * after.height - clientY;
+            if (this.zoom <= 1.02) {
+                frame.classList.remove('zoomed');
+                this.zoomBase = null;
+                surface.scrollTo(0, 0);
+                return;
             }
+            if (!this.zoomBase) this.zoomBase = Array.from(frame.querySelectorAll('img'), image => {
+                const { width, height } = image.getBoundingClientRect();
+                return { image, width, height };
+            });
+            for (const base of this.zoomBase) {
+                base.image.style.setProperty('--zoom-image-width', base.width * this.zoom + 'px');
+                base.image.style.setProperty('--zoom-image-height', base.height * this.zoom + 'px');
+            }
+            frame.style.setProperty('--zoom-pad-x', surface.clientWidth / 2 + 'px');
+            frame.style.setProperty('--zoom-pad-y', surface.clientHeight / 2 + 'px');
+            frame.classList.add('zoomed');
+            const after = image.getBoundingClientRect();
+            surface.scrollLeft += after.left + x * after.width - clientX;
+            surface.scrollTop += after.top + y * after.height - clientY;
         };
         const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+        const center = touches => [(touches[0].clientX + touches[1].clientX) / 2, (touches[0].clientY + touches[1].clientY) / 2];
         surface.addEventListener('dblclick', event => {
-            if (comicPage()) zoomTo(this.zoom > 1.02 ? 1 : 1.75, event.clientX, event.clientY);
+            const { clientX:x, clientY:y } = event;
+            zoomTo(this.zoom > 1.02 ? 1 : 1.75, x, y, zoomAnchor(x, y));
         });
         surface.addEventListener('touchstart', event => {
             if (!this.engine || event.target.closest('a,button')) return;
             if (event.touches.length === 2) {
                 point = null;
-                if (comicPage()) pinch = { distance:distance(event.touches), zoom:this.zoom };
+                if (this.draggingColumn) {
+                    this.draggingColumn = false;
+                    this.scheduleSettle();
+                }
+                if (comicPage()) pinch = { distance:distance(event.touches), zoom:this.zoom, anchor:zoomAnchor(...center(event.touches)) };
             } else if (event.touches.length === 1 && (this.isNovel || comicPage() && this.zoom <= 1.02)) {
-                point = { x:event.touches[0].clientX, y:event.touches[0].clientY, session:this.session };
+                point = { x:event.touches[0].clientX, y:event.touches[0].clientY, session:this.session,
+                    offset:this.pageOffset() };
             }
         }, { passive:true });
         surface.addEventListener('touchmove', event => {
             if (pinch && event.touches.length === 2 && comicPage() && event.cancelable) {
                 event.preventDefault();
                 this.lastGesture = performance.now();
-                zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance),
-                    (event.touches[0].clientX + event.touches[1].clientX) / 2,
-                    (event.touches[0].clientY + event.touches[1].clientY) / 2);
+                zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance), ...center(event.touches), pinch.anchor);
+                return;
+            }
+            if (point?.session === this.session && this.isVertical && !this.busy && !this.turnFrame && event.cancelable) {
+                const dx = event.touches[0].clientX - point.x;
+                const dy = event.touches[0].clientY - point.y;
+                if (this.draggingColumn || Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                    event.preventDefault();
+                    this.draggingColumn = true;
+                    surface.scrollLeft = -(point.offset + dx);
+                }
             }
         }, { passive:false });
         surface.addEventListener('touchend', event => {
@@ -920,16 +1021,29 @@ export class Reader {
                 const dy = event.changedTouches[0].clientY - point.y;
                 if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
                     this.lastGesture = performance.now();
-                    this.step(Math.sign(dx) * (this.isReversed ? 1 : -1));
-                } else if (comicPage() && dy > 80 && dy > Math.abs(dx) * 1.4) {
+                    if (this.draggingColumn && (dx > 0 ? point.offset < this.extent() - 2 : point.offset > 2)) {
+                        this.turnTo(pageTarget(point.offset, Math.sign(dx), this.extent(), this.stride, surface.clientWidth));
+                    } else this.step(Math.sign(dx) * (this.isReversed ? 1 : -1));
+                } else if (comicPage() && (dy > 80 || this.isSpread && dy < -80) && Math.abs(dy) > Math.abs(dx) * 1.4) {
                     this.lastGesture = performance.now();
                     this.onContinuous?.();
                 }
             }
+            if (event.touches.length === 0 && this.draggingColumn) {
+                this.draggingColumn = false;
+                if (!this.turnFrame && !this.busy) this.scheduleSettle();
+            }
             if (event.touches.length === 0) point = null;
             if (event.touches.length < 2) pinch = null;
         }, { passive:true });
-        surface.addEventListener('touchcancel', () => { point = null; pinch = null; }, { passive:true });
+        surface.addEventListener('touchcancel', () => {
+            point = null;
+            pinch = null;
+            if (this.draggingColumn) {
+                this.draggingColumn = false;
+                this.scheduleSettle();
+            }
+        }, { passive:true });
     }
 }
 

@@ -62,11 +62,14 @@
         <header class="reader-header">
             <button id="back" class="quiet back" type="button" aria-label="返回书架">‹</button>
             <div class="reader-heading"><h2 id="reader-title"></h2><p id="reader-chapter"></p></div>
+            <button id="exit-spread" class="quiet" type="button" hidden>退出双页</button>
             <button id="toc" class="quiet" type="button">目录</button>
             <button id="reader-settings" class="quiet" type="button">设置</button>
         </header>
         <div class="reading-area">
             <div id="surface" tabindex="0" aria-label="书籍内容"></div>
+            <div id="edge-cover" class="edge-cover" aria-hidden="true"></div>
+            <div id="edge-cover-right" class="edge-cover" aria-hidden="true"></div>
             <div class="comic-dimmer" aria-hidden="true"></div>
             <p id="reader-message" role="status" hidden></p>
         </div>
@@ -127,6 +130,7 @@
             <button data-setting="encoding" data-value="big5" type="button">Big5</button>
         </div></fieldset>
         <fieldset data-for="comic"><legend>漫画阅读方向</legend><div class="choices">
+            <button data-setting="comic" data-value="single" type="button">单页</button>
             <button data-setting="comic" data-value="auto" type="button">随书方向</button>
             <button data-setting="comic" data-value="ltr" type="button">左到右</button>
             <button data-setting="comic" data-value="rtl" type="button">右到左</button>
@@ -147,9 +151,14 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.8</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.9</p>
     </dialog>
 
+    <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">
+        <div class="dialog-heading"><h2 id="spread-title">合并相邻两页</h2><button class="quiet" data-close="spread-choice" type="button" autofocus>取消</button></div>
+        <div class="choices"><button type="button" data-spread="spread-ltr">左页在前</button>
+            <button type="button" data-spread="spread-rtl">右页在前</button></div>
+    </dialog>
     <dialog id="contents" class="bottom-sheet" aria-labelledby="contents-title">
         <div class="dialog-heading"><h2 id="contents-title">目录</h2><button class="quiet" data-close="contents" type="button" autofocus>完成</button></div>
         <label class="search" id="contents-search-box"><span aria-hidden="true">⌕</span><input type="search" id="contents-search" placeholder="搜索章节" aria-label="搜索章节"></label>

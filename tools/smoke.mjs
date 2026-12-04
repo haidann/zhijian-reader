@@ -80,7 +80,11 @@ try {
     assert.equal(await surface.evaluate(node => getComputedStyle(node).direction), 'rtl');
     assert.ok(await surface.evaluate(node => node.scrollWidth > node.clientWidth + 50));
     await page.locator('#next').click();
-    assert.ok(await surface.evaluate(node => node.scrollLeft < -20));
+    await page.waitForFunction(() => {
+        const node = document.querySelector('#surface');
+        return node.scrollLeft < -20 && !node.classList.contains('turning');
+    });
+    assert.equal(await surface.evaluate(node => getComputedStyle(node).clipPath), 'none');
     const prior = await surface.evaluate(node => node.scrollLeft);
     await page.locator('#bookmark').click();
     await page.locator('#back').click();
@@ -169,13 +173,15 @@ try {
         await page.locator('#next').click();
         await comicImage(82);
         await change('comic', 'spread-rtl');
-        await expectText('#progress', '3 / 3');
-        await page.locator('#previous').click();
-        await expectText('#progress', '1–2 / 3');
+        await expectText('#progress', '2–3 / 3');
         assert.deepEqual(await page.locator('.comic-spread img').evaluateAll(
-            images => images.map(image => image.naturalWidth)), [62, 75]);
+            images => images.map(image => image.naturalWidth)), [82, 62]);
+        await page.locator('#previous').click();
+        await expectText('#progress', '1 / 3');
+        await comicImage(75);
+        assert.equal(await page.locator('.comic-spread').count(), 0);
         await page.locator('#next').click();
-        await expectText('#progress', '3 / 3');
+        await expectText('#progress', '2–3 / 3');
         await change('comic', 'auto');
         await page.locator('#back').click();
         console.log('PASS embedded images, reading direction, page order, resume:', filename);
@@ -294,7 +300,7 @@ try {
         localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
     });
     await controls.goto('http://127.0.0.1:' + server.address().port);
-    await controls.locator('#browser-files').setInputFiles(resolve(fixtures, 'strip-resume.cbz'));
+    await controls.locator('#browser-files').setInputFiles(['strip-resume.cbz','qa-spreads.cbz'].map(name => resolve(fixtures, name)));
     await controls.getByRole('button', { name:/strip-resume/ }).filter({ has:controls.locator('strong') }).click();
     await controls.waitForFunction(() => document.querySelector('.comic-page img')?.naturalHeight === 12000);
     const height = await controls.locator('#surface').evaluate(node => node.clientHeight);
@@ -313,16 +319,17 @@ try {
     await controls.waitForFunction(() => document.querySelector('#progress').textContent === '1 / 2');
     const focusBefore = await controls.locator('.comic-page img').evaluate(image => {
         const rect = image.getBoundingClientRect();
-        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height };
+        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height, width:rect.width };
     });
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
     await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
     const focusAfter = await controls.locator('.comic-page img').evaluate(image => {
         const rect = image.getBoundingClientRect();
-        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height };
+        return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height, width:rect.width };
     });
     assert.ok(Math.abs(focusBefore.x - focusAfter.x) < .02 && Math.abs(focusBefore.y - focusAfter.y) < .02,
         'Zoom should preserve the image point under the fingers');
+    assert.ok(Math.abs(focusAfter.width / focusBefore.width - 1.75) < .02);
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollWidth > node.clientWidth && node.scrollHeight > node.clientHeight));
     await controls.locator('#surface').evaluate(node => { node.scrollLeft = 80; node.scrollTop = 500; });
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollLeft > 0 && node.scrollTop > 0));
@@ -334,13 +341,50 @@ try {
     await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
     assert.equal(await controls.evaluate(() => visualViewport.scale), 1);
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
-    await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:206, y:300 }] });
-    await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:206, y:500 }] });
-    await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    const swipe = async (from, to) => {
+        await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:206, y:from }] });
+        await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:206, y:to }] });
+        await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    };
+    await controls.evaluate(() => window.paperBack());
+    const pairedBook = controls.locator('.book-row').filter({ hasText:'qa-spreads' });
+    await pairedBook.click();
+    await controls.locator('.comic-page img').waitFor();
+    const coverURL = await controls.locator('.comic-page img').getAttribute('src');
+    await swipe(300, 500);
+    await controls.locator('#spread-choice[open]').waitFor();
+    await controls.locator('[data-close="spread-choice"]').click();
+    assert.equal(await controls.locator('#exit-spread').isVisible(), false);
+    await swipe(300, 500);
+    await controls.locator('[data-spread="spread-rtl"]').click();
+    await controls.locator('#exit-spread').waitFor();
+    assert.equal(await controls.locator('.comic-spread').count(), 0);
+    assert.equal(await controls.locator('.comic-page img').getAttribute('src'), coverURL);
+    await controls.locator('#next').click();
     await controls.waitForFunction(() => document.querySelectorAll('.comic-spread img').length === 2);
-    assert.deepEqual(await controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.naturalWidth)), [360, 75]);
+    assert.deepEqual(await controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.naturalWidth)), [240, 170]);
+    const pairWidths = () => controls.locator('.comic-spread img').evaluateAll(images => images.map(image => image.getBoundingClientRect().width));
+    const fitPair = await pairWidths();
+    await controls.locator('#surface').dblclick({ position:{ x:155, y:425 } });
+    const zoomPair = await pairWidths();
+    assert.ok(zoomPair.every((width, index) => Math.abs(width / fitPair[index] - 1.75) < .02));
+    await controls.locator('#surface').dblclick({ position:{ x:155, y:425 } });
+    await controls.locator('#next').click();
+    await controls.waitForFunction(() => document.querySelector('#progress').textContent === '4 / 4');
+    assert.ok(await controls.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width >= 290));
+    await controls.locator('#previous').click();
+    await controls.waitForFunction(() => document.querySelector('#progress').textContent === '2–3 / 4');
+    await controls.evaluate(() => window.paperBack());
+    await controls.locator('.book-row').filter({ hasText:'strip-resume' }).click();
+    await controls.locator('.comic-page img').waitFor();
+    assert.equal(await controls.locator('#exit-spread').isVisible(), false);
+    await controls.evaluate(() => window.paperBack());
+    await pairedBook.click();
+    await controls.locator('.comic-spread img').first().waitFor();
+    await controls.locator('#exit-spread').click();
+    await controls.waitForFunction(() => document.querySelector('#progress').textContent === '3 / 4');
     await controls.close();
-    console.log('PASS idle controls, center tap, dialog, side taps, double-tap zoom and two-axis panning');
+    console.log('PASS idle controls, exact zoom, independent spreads, cover reuse and full-width last page');
 
     const interaction = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true, reducedMotion:'reduce' });
     const interactionErrors = [];
@@ -373,6 +417,8 @@ try {
     const perLine = await uiSurface.locator('article').evaluate(node => parseFloat(getComputedStyle(node).lineHeight));
     assert.ok(Math.abs(right.top - Math.round(right.top / perLine) * perLine) < 1);
     assert.equal((await tap(.1)).top, 0);
+    await uiSurface.evaluate(node => { node.scrollTop = 167; });
+    await interaction.waitForFunction(line => Math.abs(document.querySelector('#surface').scrollTop - Math.round(167 / line) * line) < 1, perLine);
     const gestures = await interaction.context().newCDPSession(interaction);
     await gestures.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:330, y:340 }] });
     await gestures.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:72, y:344 }] });
@@ -396,6 +442,10 @@ try {
     const column = (await tap(.1)).left;
     assert.ok(column < -20);
     for (let i = 0; i < 10; i++) assert.equal((await tap(.5)).left, column);
+    const followingColumn = (await tap(.1)).left;
+    const thirdColumn = (await tap(.1)).left;
+    assert.ok(followingColumn < column && thirdColumn < followingColumn);
+    assert.ok(Math.abs((followingColumn - column) - (thirdColumn - followingColumn)) <= 2);
 
     async function scrub(value) {
         await interaction.locator('#reader-seek').evaluate((node, next) => {
@@ -469,6 +519,9 @@ try {
     const stabilityErrors = [];
     stability.on('pageerror', error => stabilityErrors.push(error.message));
     await stability.addInitScript(() => {
+        delete Array.prototype.toReversed;
+        delete Array.prototype.findLast;
+        delete Object.hasOwn;
         const set = Storage.prototype.setItem;
         Reflect.apply(set, localStorage, ['paper.preferences', JSON.stringify({ upscale:'off' })]);
         Storage.prototype.setItem = function (key, value) {
@@ -507,9 +560,12 @@ try {
     await stability.waitForFunction(() => getComputedStyle(document.querySelector('.comic-dimmer')).opacity === '0.25');
     await stability.locator('#reader-settings').click();
     assert.equal(await stability.locator('[data-setting="theme"][data-value="night"]').getAttribute('aria-pressed'), 'true');
-    await stability.locator('[data-setting="comic"][data-value="scroll"]').click();
     await stability.locator('[data-close="settings"]').click();
     await openMockBook(scanId, 'scans.cbz');
+    await stability.locator('.comic-page img').waitFor();
+    await stability.locator('#reader-settings').click();
+    await stability.locator('[data-setting="comic"][data-value="scroll"]').click();
+    await stability.locator('[data-close="settings"]').click();
     const scanSurface = stability.locator('#surface');
     const scanFrame = index => stability.locator('.strip [data-page="' + index + '"] img');
     await scanFrame(0).waitFor();
@@ -562,9 +618,31 @@ try {
     const chapterImage = await stability.locator('[data-section="0"] img').first().getAttribute('src');
     await stability.locator('#back').click();
     assert.equal(await stability.evaluate(url => fetch(url).then(() => true, () => false), chapterImage), false);
+    await stability.evaluate(id => {
+        window.paperExternalOpen({ id, name:'illustrations.epub', format:'epub' });
+    }, anchorId);
+    await stability.locator('article.continuous').first().waitFor();
+    await stability.locator('#reader-settings').click();
+    await stability.locator('[data-setting="layout"][data-value="vertical"]').click();
+    await stability.locator('[data-close="settings"]').click();
+    await stability.locator('article.vertical').waitFor();
+    await stability.locator('#reader-seek').evaluate(node => { node.value = '0'; node.dispatchEvent(new Event('change')); });
+    await stability.waitForFunction(() => document.querySelectorAll('article.vertical img').length === 3);
+    const verticalGeometry = () => scanSurface.evaluate(node => ({ width:node.scrollWidth, left:node.scrollLeft }));
+    const firstLayout = await verticalGeometry();
+    await stability.waitForFunction(() => [...document.querySelectorAll('article.vertical img')].every(img => img.complete && img.naturalWidth));
+    assert.deepEqual(await verticalGeometry(), firstLayout);
+    await stability.locator('#reader-settings').click();
+    await stability.locator('#font-size').evaluate(node => { node.value = '34'; node.dispatchEvent(new Event('change')); });
+    await stability.locator('[data-close="settings"]').click();
+    await stability.waitForFunction(() => getComputedStyle(document.querySelector('article.vertical')).fontSize === '34px');
+    await stability.waitForFunction(() => [...document.querySelectorAll('article.vertical img')].every(img => img.complete && img.naturalWidth));
+    const resizedLayout = await verticalGeometry();
+    await stability.waitForTimeout(350);
+    assert.deepEqual(await verticalGeometry(), resizedLayout);
     assert.deepEqual(stabilityErrors, []);
     await stability.close();
-    console.log('PASS illustrated EPUB keeps its scroll anchor and releases chapter images on close');
+    console.log('PASS illustrated EPUB keeps its scroll anchor, releases chapter images and stabilizes vertical layout after font changes');
 
     const scaler = await browser.newPage();
     await scaler.goto('http://127.0.0.1:' + server.address().port);

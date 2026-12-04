@@ -145,6 +145,10 @@ with ZipFile(output / "strip-resume.cbz", "w") as archive:
     archive.writestr("1.png", png(360, (30, 150, 80), height=12000))
     archive.writestr("2.png", files["2.png"])
 
+with ZipFile(output / "qa-spreads.cbz", "w", ZIP_DEFLATED) as archive:
+    for index, width in enumerate((130, 170, 240, 300), 1):
+        archive.writestr(f"{index}.png", png(width, (35 * index, 95, 156), height=380))
+
 # The oversized case needs only a header to verify rejection before image decoding.
 large_header = bytearray(files["1.png"][:33])
 pack_into(">II", large_header, 16, 20000, 20000)
