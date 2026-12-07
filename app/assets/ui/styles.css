@@ -118,10 +118,15 @@ h1,h2,h3,p { margin:0; }
 #surface.horizontal,#surface.vertical,#surface.continuous,#surface.strip-surface { touch-action:pan-y; }
 #surface.horizontal,#surface.vertical { color:var(--text); }
 #surface.vertical { --column-gutter:20px; direction:rtl; overflow-y:hidden; }
-#surface.horizontal { overflow-x:hidden; }
+#surface.horizontal { position:relative; overflow:hidden; overflow-anchor:none; }
+#surface.horizontal::after { content:""; position:absolute; top:0; left:calc(var(--page-end, 1px) - 1px);
+    width:1px; height:1px; pointer-events:none; }
 #surface.continuous,#surface.strip-surface { overflow-anchor:none; }
 .novel { font-family:"Noto Serif CJK TC","Noto Serif CJK SC",serif; font-size:var(--reading-size); line-height:var(--leading); word-break:normal; overflow-wrap:break-word; line-break:strict; }
-.novel.horizontal { max-width:760px; margin:0 auto; padding:22px clamp(18px,6vw,48px) 28px; }
+.novel.horizontal { --page-gutter:max(24px, calc((var(--page-width, 100vw) - 712px) / 2));
+    width:var(--page-width, 100%); height:100%;
+    padding:22px var(--page-gutter) 28px; column-count:1; column-gap:calc(2 * var(--page-gutter));
+    column-fill:auto; orphans:2; widows:2; }
 .novel.continuous { max-width:760px; margin:0 auto; padding:22px clamp(18px,6vw,48px) 28px; }
 .novel.vertical { direction:ltr; writing-mode:vertical-rl; text-orientation:mixed; height:100%; width:max-content; min-width:100%; padding:16px var(--column-gutter); }
 .novel :is(p,blockquote,ul,ol,h1,h2,h3,h4,h5,h6) { margin-block:0 .8em; }
@@ -129,6 +134,7 @@ h1,h2,h3,p { margin:0; }
 .novel :is(h1,h2,h3,h4,h5,h6) { line-height:1.3; font-size:1.18em; font-weight:750; }
 .novel blockquote { padding-inline-start:1em; border-inline-start:2px solid var(--line); color:var(--muted); }
 .novel img { display:block; max-width:100%; height:auto; margin:0 auto; object-fit:contain; }
+.novel.horizontal img { max-height:calc(100vh - 50px); break-inside:avoid; }
 .novel.vertical img { max-height:60vh; max-width:60vw; }
 .novel pre { white-space:pre-wrap; }
 .novel ruby { ruby-position:over; }

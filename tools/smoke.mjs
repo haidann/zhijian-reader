@@ -413,7 +413,7 @@ try {
     await interaction.locator('#library-settings').click();
     assert.equal(await interaction.locator('[data-setting="layout"]').first().isVisible(), false);
     await interaction.locator('[data-settings-tab="reading"]').click();
-    assert.equal(await interaction.locator('[data-setting="layout"]').first().isVisible(), true);
+    assert.equal(await interaction.getByRole('button', { name:'横排 · 左右翻页' }).getAttribute('aria-pressed'), 'true');
     assert.equal(await interaction.locator('[data-setting="mobiImport"]').first().isVisible(), false);
     await interaction.locator('[data-close="settings"]').click();
     const novelText = Array.from({ length:80 }, (_, index) => '第 ' + (index + 1) + ' 章 庭院\n'
@@ -430,20 +430,40 @@ try {
         const rect = node.getBoundingClientRect();
         node.dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1,
             clientX:rect.left + fraction * rect.width, clientY:rect.top + rect.height / 2 }));
-        return { top:node.scrollTop, left:node.scrollLeft, height:node.clientHeight };
+        return { top:node.scrollTop, left:node.scrollLeft, width:node.clientWidth, height:node.clientHeight };
     }, x);
     const right = await tap(.9);
-    assert.ok(right.top > 150);
-    const perLine = await uiSurface.locator('article').evaluate(node => parseFloat(getComputedStyle(node).lineHeight));
-    assert.ok(Math.abs(right.top - Math.round(right.top / perLine) * perLine) < 1);
-    assert.equal((await tap(.1)).top, 0);
-    await uiSurface.evaluate(node => { node.scrollTop = 167; });
-    await interaction.waitForFunction(line => Math.abs(document.querySelector('#surface').scrollTop - Math.round(167 / line) * line) < 1, perLine);
+    assert.equal(right.top, 0);
+    assert.equal(right.left, right.width);
+    assert.equal((await tap(.1)).left, 0);
+    const axis = await uiSurface.evaluate(node => ({
+        end:node.scrollWidth - node.clientWidth, verticalOverflow:node.scrollHeight - node.clientHeight,
+    }));
+    assert.equal(axis.verticalOverflow, 0);
+    assert.ok(axis.end >= 2 * right.width);
+    assert.equal(axis.end % right.width, 0);
     const gestures = await interaction.context().newCDPSession(interaction);
-    await gestures.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:330, y:340 }] });
-    await gestures.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:72, y:344 }] });
-    await gestures.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
-    await interaction.waitForFunction(() => document.querySelector('#surface').scrollTop > 150);
+    const swipeNovel = async (start, end) => {
+        await gestures.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:start, y:340 }] });
+        await gestures.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:end, y:344 }] });
+        await gestures.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    };
+    const offsetIs = left => interaction.waitForFunction(left => {
+        const node = document.querySelector('#surface');
+        return node.scrollLeft === left && node.scrollTop === 0 && !node.classList.contains('turning');
+    }, left);
+    await swipeNovel(330, 72);
+    await offsetIs(right.width);
+    await swipeNovel(72, 330);
+    await offsetIs(0);
+    await interaction.emulateMedia({ reducedMotion:'no-preference' });
+    await swipeNovel(330, 72);
+    await interaction.waitForFunction(() => document.querySelector('#surface').classList.contains('turning'));
+    await offsetIs(right.width);
+    await interaction.emulateMedia({ reducedMotion:'reduce' });
+    await interaction.evaluate(() => window.paperBack());
+    await interaction.locator('#resume-reading button').click();
+    await offsetIs(right.width);
 
     await interaction.waitForFunction(() => document.querySelector('#reader').classList.contains('controls-hidden'));
     assert.equal(await uiSurface.evaluate(node => node.clientHeight), right.height);
@@ -507,7 +527,7 @@ try {
     await interaction.waitForFunction(() => document.querySelector('#reader-chapter').textContent.includes('第 34 章'));
     assert.deepEqual(interactionErrors, []);
     await interaction.close();
-    console.log('PASS novel tap and swipe, stable overlay on vertical text, live font, weighted seek, TOC search, bookmarks and resume shelf');
+    console.log('PASS horizontal novel pages, two-way swipe and resume, stable overlay on vertical text, live font, weighted seek, TOC search and bookmarks');
 
     const batch = await browser.newPage();
     await batch.addInitScript(() => {

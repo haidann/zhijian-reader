@@ -45,9 +45,9 @@ export class Reader {
             }
         }).observe(surface);
         document.fonts?.addEventListener('loadingdone', () => {
-            if (!this.isVertical || !this.engine || this.busy || this.turnFrame) return;
-            this.measuredArticle = null;
-            if (this.measureVerticalColumns()) this.restore(this.ratio);
+            if (!this.isNovel || this.isNovelContinuous || !this.engine || this.busy || this.turnFrame) return;
+            if (this.isVertical) this.measuredArticle = null;
+            if (!this.isVertical || this.measureVerticalColumns()) this.restore(this.ratio);
         });
         this.readingGestures();
     }
@@ -55,7 +55,9 @@ export class Reader {
     get isNovel() { return this.engine ? Boolean(this.engine.sections) : NOVELS.has(this.item?.format); }
     get count() { return this.isNovel ? this.engine?.sections.length || 0 : this.engine?.pages.length || 0; }
     get isVertical() { return this.isNovel && this.prefs.layout === 'vertical'; }
+    get isHorizontalPaged() { return this.isNovel && this.prefs.layout === 'horizontal'; }
     get isNovelContinuous() { return this.isNovel && this.prefs.layout === 'continuous'; }
+    get pageStride() { return this.isVertical ? this.stride : surface.clientWidth; }
     get isStrip() { return !this.isNovel && this.prefs.comic === 'scroll'; }
     get isSpread() { return !this.isNovel && this.prefs.comic?.startsWith('spread-'); }
     get isReversed() {
@@ -275,20 +277,38 @@ export class Reader {
     }
 
     extent() {
-        return this.isVertical ? Math.max(0, surface.scrollWidth - surface.clientWidth)
+        return this.isVertical || this.isHorizontalPaged ? Math.max(0, surface.scrollWidth - surface.clientWidth)
             : Math.max(0, surface.scrollHeight - surface.clientHeight);
     }
 
     restore(ratio) {
         this.cancelPageMotion();
         this.ratio = clamp(Number(ratio) || 0, 0, 1);
-        this.setPageOffset(this.extent() * this.ratio);
+        if (this.isHorizontalPaged) this.measureHorizontalPages();
+        const extent = this.extent();
+        const offset = extent * this.ratio;
+        this.setPageOffset(this.isHorizontalPaged ? snapOffset(offset, extent, this.pageStride) : offset);
+        if (this.isHorizontalPaged) this.ratio = extent ? this.pageOffset() / extent : 1;
     }
 
-    pageOffset() { return this.isVertical ? Math.max(0, -surface.scrollLeft) : surface.scrollTop; }
+    measureHorizontalPages() {
+        const width = this.pageStride;
+        const article = surface.firstElementChild;
+        if (!width || !article) return;
+        surface.style.setProperty('--page-width', width + 'px');
+        // Multicol overflow ends at the last column without its trailing gutter.
+        const trackWidth = Math.ceil(article.scrollWidth / width) * width;
+        surface.style.setProperty('--page-end', trackWidth + 'px');
+    }
+
+    pageOffset() {
+        if (this.isVertical) return Math.max(0, -surface.scrollLeft);
+        return this.isHorizontalPaged ? surface.scrollLeft : surface.scrollTop;
+    }
 
     setPageOffset(offset) {
         if (this.isVertical) surface.scrollLeft = -offset;
+        else if (this.isHorizontalPaged) surface.scrollLeft = offset;
         else surface.scrollTop = offset;
         this.programmaticOffset = this.pageOffset();
         this.edgeCover();
@@ -350,6 +370,8 @@ export class Reader {
         clearTimeout(this.settleTimer);
         clearTimeout(this.turnTimer);
         cancelAnimationFrame(this.turnFrame);
+        this.chapterMotion?.cancel();
+        this.chapterMotion = null;
         this.turnFrame = 0;
         surface.classList.remove('turning');
     }
@@ -360,17 +382,17 @@ export class Reader {
         this.settleTimer = setTimeout(() => {
             if (this.busy || this.turnFrame || this.draggingColumn || !this.isNovel || this.isNovelContinuous) return;
             const offset = this.pageOffset();
-            const target = snapOffset(offset, this.extent(), this.isVertical ? this.stride : this.lineHeight());
+            const target = snapOffset(offset, this.extent(), this.pageStride);
             if (Math.abs(target - offset) > 1) this.turnTo(target);
         }, 220);
     }
 
-    turnTo(target, animate = this.isVertical) {
+    turnTo(target) {
         this.cancelPageMotion();
         const extent = this.extent();
         target = clamp(target, 0, extent);
         const from = this.pageOffset();
-        const motion = animate && Math.abs(target - from) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const motion = Math.abs(target - from) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
         const finish = () => {
             this.cancelPageMotion();
             this.setPageOffset(target);
@@ -416,7 +438,7 @@ export class Reader {
             if (this.turnFrame) return;
             this.edgeCover();
             const extent = this.extent();
-            const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
+            const offset = this.pageOffset();
             const ratio = extent < 2 ? 1 : clamp(offset / extent, 0, 1);
             if (Math.abs(ratio - this.ratio) > .0001) {
                 this.ratio = ratio;
@@ -429,7 +451,7 @@ export class Reader {
         }
     }
 
-    async show(index, ratio = 0, target = null) {
+    async show(index, ratio = 0, target = null, turnDirection = 0) {
         if (!this.count) return;
         this.cancelPageMotion();
         this.draggingColumn = false;
@@ -443,8 +465,14 @@ export class Reader {
         this.busy = true;
         this.notify();
         try {
-            if (this.isNovel) await this.drawNovel(renderId, this.index, this.ratio, target);
-            else if (this.isStrip) this.drawStrip(renderId);
+            if (this.isNovel) {
+                await this.drawNovel(renderId, this.index, this.ratio, target);
+                if (this.draw === renderId && turnDirection && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                    this.chapterMotion = surface.animate(
+                        { transform:['translateX(' + turnDirection * 24 + 'px)', 'none'] },
+                        { duration:170, easing:'ease-out' });
+                }
+            } else if (this.isStrip) this.drawStrip(renderId);
             else await this.drawPage(renderId, this.index);
         } catch (error) {
             if (this.draw === renderId) this.failure(error, '这一页读取失败，可以尝试跳到下一页。');
@@ -574,16 +602,23 @@ export class Reader {
     }
 
     goToAnchor(element) {
-        element.scrollIntoView({ block:'start', inline:'start' });
-        this.programmaticOffset = this.pageOffset();
-        this.edgeCover();
-        const start = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
-        this.ratio = this.extent() ? clamp(start / this.extent(), 0, 1) : 1;
+        const extent = this.extent();
+        if (this.isHorizontalPaged) {
+            const first = element.getClientRects()[0];
+            const offset = first ? this.pageOffset() + first.left - surface.getBoundingClientRect().left : 0;
+            const width = this.pageStride;
+            this.setPageOffset(width ? clamp(Math.floor(offset / width) * width, 0, extent) : 0);
+        } else {
+            element.scrollIntoView({ block:'start', inline:'start' });
+            this.programmaticOffset = this.pageOffset();
+            this.edgeCover();
+        }
+        this.ratio = extent ? clamp(this.pageOffset() / extent, 0, 1) : 1;
     }
 
     anchorClick(event) {
         const link = event.target.closest('a[data-anchor]');
-        if (!link) return;
+        if (!link || this.lastGesture && performance.now() - this.lastGesture < 300) return;
         const target = [...surface.querySelectorAll('[data-book-id]')]
             .find(element => element.dataset.bookId === link.dataset.anchor);
         if (target) {
@@ -878,27 +913,12 @@ export class Reader {
             return;
         }
         const extent = this.extent();
-        const offset = this.isVertical ? -surface.scrollLeft : surface.scrollTop;
-        const viewport = this.isVertical ? surface.clientWidth : surface.clientHeight;
+        const offset = this.pageOffset();
         if (extent > 2 && ((direction > 0 && offset < extent - 2) || (direction < 0 && offset > 2))) {
-            const target = this.isVertical ? pageTarget(offset, direction, extent, this.stride, viewport)
-                : this.horizontalTurn(offset, viewport, direction);
-            this.turnTo(target);
+            this.turnTo(pageTarget(offset, direction, extent, this.pageStride, surface.clientWidth));
         } else if (this.index + direction >= 0 && this.index + direction < this.count) {
-            await this.show(this.index + direction, direction < 0 ? 1 : 0);
+            await this.show(this.index + direction, direction < 0 ? 1 : 0, null, this.isHorizontalPaged ? direction : 0);
         }
-    }
-
-    lineHeight() {
-        const article = surface.firstElementChild;
-        return article && parseFloat(getComputedStyle(article).lineHeight) || 34;
-    }
-
-    horizontalTurn(offset, viewport, direction) {
-        const line = this.lineHeight();
-        const linesPerPage = Math.max(1, Math.floor(viewport / line));
-        const lineIndex = direction > 0 ? Math.floor((offset + 1) / line) : Math.ceil((offset - 1) / line);
-        return (lineIndex + linesPerPage * direction) * line;
     }
 
     async settings(next, position = this.position()) {
@@ -985,7 +1005,7 @@ export class Reader {
             zoomTo(this.zoom > 1.02 ? 1 : 1.75, x, y, zoomAnchor(x, y));
         });
         surface.addEventListener('touchstart', event => {
-            if (!this.engine || event.target.closest('a,button')) return;
+            if (!this.engine || event.target.closest('button')) return;
             if (event.touches.length === 2) {
                 point = null;
                 if (this.draggingColumn) {
