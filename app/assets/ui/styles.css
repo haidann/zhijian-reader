@@ -146,8 +146,8 @@ h1,h2,h3,p { margin:0; }
     background:var(--green); color:var(--green-ink); font-size:.79rem; pointer-events:none; }
 .comic-dimmer { display:none; }
 #reader.comic-reader .comic-dimmer { display:block; position:absolute; inset:0; pointer-events:none; background:#000;
-    opacity:var(--comic-dim,0); transition:opacity .18s ease; }
-.comic-surface { background:#191a19; }
+    opacity:var(--comic-dim-active,0); transition:opacity .18s ease; }
+.comic-surface { background:var(--comic-background); }
 .comic-page { min-height:100%; display:grid; place-items:center; touch-action:pan-y; }
 .comic-page img,.strip img { display:block; width:auto; max-width:100%; height:auto; margin:auto; }
 .comic-page img { width:var(--base-image-width,auto); max-height:100%; object-fit:contain; }

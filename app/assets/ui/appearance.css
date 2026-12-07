@@ -1,16 +1,22 @@
 :root {
     --shell:#f3f5f9; --paper:#fcfcfe; --card:#ffffff; --text:#192235; --muted:#536177;
     --line:#e0e5ef; --green:#375abc; --green-ink:#fff;
+    --comic-background:#191a19;
     --accent:var(--green); --highlight:color-mix(in srgb,var(--green),var(--card) 89%);
     background:var(--shell);
 }
 :root[data-theme="day"] { --paper:#fcfcfe; --card:#ffffff; --line:#e0e5ef; }
 :root[data-theme="paper"] { --paper:#f7edda; }
-:root[data-theme="night"] {
+:root:is([data-theme="night"],[data-theme="black"]) {
     color-scheme:dark;
     --shell:#161b26; --paper:#171c27; --card:#202735; --text:#edf0f8; --muted:#afbacf;
     --line:#374255; --green:#afc3ff; --green-ink:#101722;
     --accent:var(--green); --highlight:color-mix(in srgb,var(--green),var(--card) 84%);
+    --comic-dim-active:var(--comic-dim);
+}
+:root[data-theme="black"] {
+    --shell:#000000; --paper:#000000; --card:#000000; --line:#303030;
+    --comic-background:var(--paper);
 }
 
 #library { background:var(--shell); }

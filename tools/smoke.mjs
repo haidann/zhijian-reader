@@ -51,6 +51,8 @@ try {
 
     const surface = page.locator('#surface');
     const novel = page.locator('article.novel');
+    const background = (tab, selector) => tab.locator(selector).evaluate(node => getComputedStyle(node).backgroundColor);
+    const black = 'rgb(0, 0, 0)';
     const expectText = (selector, text) => page.waitForFunction(
         ({ selector, text }) => document.querySelector(selector)?.textContent.includes(text), { selector, text });
     const change = async (key, value) => {
@@ -97,7 +99,12 @@ try {
     await expectText('.novel','计算机');
     await change('theme','night');
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'night');
+    assert.notEqual(await background(page, '#reader'), black);
     await page.screenshot({ path:resolve(fixtures, 'qa-vertical.png') });
+    await change('theme','black');
+    for (const selector of ['#reader', '.reader-header', '.reader-footer', '#edge-cover'])
+        assert.equal(await background(page, selector), black);
+    assert.equal(await novel.evaluate(node => getComputedStyle(node).color), 'rgb(237, 240, 248)');
     await change('layout', 'continuous');
     await page.waitForFunction(() => document.querySelector('article[data-section="1"]'));
     await surface.evaluate(node => { node.scrollTop = node.scrollHeight; });
@@ -107,7 +114,7 @@ try {
     await page.waitForFunction(() => document.querySelector('article[data-section="1"]'));
     await expectText('#reader-chapter', '第 2 节');
     await page.locator('#back').click();
-    console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume and night theme');
+    console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume, night and pure black');
 
     const inputs = (await readdir(fixtures)).filter(name => !name.startsWith('qa-') && /\.(txt|epub|equb|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
     await page.locator('#browser-files').setInputFiles(inputs.map(name => resolve(fixtures, name)));
@@ -163,6 +170,7 @@ try {
         await book.click();
         await expectText('#progress', '1 / 3');
         await comicImage(75);
+        assert.equal(await background(page, '#surface'), black);
         assert.equal(await page.locator('#next').textContent(), filename.endsWith('azw3') ? '‹ 下一页' : '下一页 ›');
         await page.locator('#next').click();
         await comicImage(62);
@@ -174,6 +182,7 @@ try {
         await comicImage(82);
         await change('comic', 'spread-rtl');
         await expectText('#progress', '2–3 / 3');
+        assert.equal(await background(page, '#surface'), black);
         assert.deepEqual(await page.locator('.comic-spread img').evaluateAll(
             images => images.map(image => image.naturalWidth)), [82, 62]);
         await page.locator('#previous').click();
@@ -212,6 +221,7 @@ try {
     await strip.click();
     await change('comic', 'scroll');
     await page.waitForFunction(() => document.querySelector('.strip img')?.naturalHeight === 12000);
+    assert.equal(await background(page, '#surface'), black);
     await surface.evaluate(node => { node.scrollTop = 2450; });
     await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem('paper.locations')))
         .some(record => record.novel === false && record.position.ratio > .1 && record.position.ratio < .4));
@@ -229,7 +239,10 @@ try {
     const payload = { id:'external-01', name:'系统漫画.cbz', format:'cbz', added:Date.now(), size:400 };
     await native.addInitScript(book => {
         if (!localStorage.getItem('paper.preferences')) localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
-        window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
+        window.PaperAndroid = { books:() => JSON.stringify([book]),
+            applyTheme:(color, dark) => { window.appliedTheme = { color, dark }; },
+            restoreState:key => sessionStorage.getItem(key),
+            storeState:(key, value) => { sessionStorage.setItem(key, value); return true; },
             readyForFiles:() => { window.readyForOpen = true; } };
     }, payload);
     const cbz = await readFile(resolve(fixtures, 'ZIP排序.cbz'));
@@ -243,9 +256,14 @@ try {
     assert.notEqual(await color(), initial);
     await native.locator('#custom-color').fill('#ffff00');
     assert.notEqual(await color(), '#ffff00');
+    await native.locator('[data-settings-tab="reading"]').click();
+    await native.locator('[data-setting="theme"][data-value="black"]').click();
     const chosen = await color();
+    await native.evaluate(() => localStorage.removeItem('paper.preferences'));
     await native.reload();
     assert.equal(await color(), chosen);
+    assert.equal(await native.locator('html').getAttribute('data-theme'), 'black');
+    assert.deepEqual(await native.evaluate(() => window.appliedTheme), { color:'#000000', dark:true });
     await native.evaluate(book => window.paperExternalOpen(book), payload);
     await native.waitForFunction(() => {
         const image = document.querySelector('.comic-page img');
@@ -259,13 +277,14 @@ try {
         return image?.complete && image.naturalWidth === 75;
     });
     assert.equal(await native.locator('#progress').textContent(), '2 / 3');
+    assert.equal(await background(native, '#surface'), black);
     assert.deepEqual(nativeErrors, []);
-    console.log('PASS customized colors and system file callback with preserved comic progress');
+    console.log('PASS customized colors, persisted pure black, Android theme and comic progress');
 
     const delayed = await browser.newPage({ viewport:{ width:412, height:915 } });
     const pdf = { id:'delayed-pdf', name:'delayed.pdf', format:'pdf', added:Date.now(), size:1 };
     await delayed.addInitScript(book => {
-        localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
+        localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off', theme:'black' }));
         window.PaperAndroid = { books:() => JSON.stringify([book]), applyTheme:() => {},
             readyForFiles:() => {} };
     }, pdf);
@@ -285,6 +304,7 @@ try {
     await delayed.goto('http://127.0.0.1:' + server.address().port);
     await delayed.getByRole('button', { name:/delayed/ }).filter({ has:delayed.locator('strong') }).click();
     await delayed.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    assert.equal(await background(delayed, '#surface'), black);
     await delayed.locator('#next').click();
     await pageRequested;
     assert.equal(await delayed.locator('.comic-page img').evaluate(image => image.naturalWidth), 62);

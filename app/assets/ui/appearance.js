@@ -25,7 +25,7 @@ const hex = channels => '#' + channels.map(value => Math.round(value).toString(1
 
 export function appearance(settings, reading) {
     const root = document.documentElement;
-    const theme = ['day','paper','night'].includes(settings.theme) ? settings.theme : 'day';
+    const theme = ['day','paper','night','black'].includes(settings.theme) ? settings.theme : 'day';
     root.dataset.theme = theme;
     const seed = settings.palette === 'custom' && validColor(settings.customColor)
         ? settings.customColor : presets[settings.palette] || defaultColor;
@@ -33,7 +33,7 @@ export function appearance(settings, reading) {
     const surfaces = ['--shell','--paper','--card'].map(name => palette.getPropertyValue(name).trim());
     const targets = surfaces.map(color => luminance(rgb(color)));
     const seedChannels = rgb(seed);
-    const dark = theme === 'night';
+    const dark = palette.colorScheme === 'dark';
     const toward = dark ? 255 : 0;
     let accessible = seedChannels;
     for (let step = 0; step <= 20; step++) {

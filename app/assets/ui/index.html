@@ -104,6 +104,7 @@
             <button data-setting="theme" data-value="day" type="button">日间</button>
             <button data-setting="theme" data-value="paper" type="button">纸色</button>
             <button data-setting="theme" data-value="night" type="button">夜间</button>
+            <button data-setting="theme" data-value="black" type="button">纯黑</button>
         </div></fieldset>
         <fieldset data-for="general"><legend>导入 MOBI 漫画</legend><div class="choices">
             <button data-setting="mobiImport" data-value="original" type="button">保留 MOBI</button>
@@ -142,7 +143,7 @@
             <button data-setting="upscale" data-value="off" type="button">原图</button>
             <button data-setting="upscale" data-value="anime4k" type="button">轻量超分</button>
         </div></fieldset>
-        <fieldset data-for="comic"><legend>夜间漫画压暗</legend>
+        <fieldset data-for="comic"><legend>深色背景下的漫画压暗</legend>
             <label class="slider">强度 <input type="range" id="comic-dim" min="0" max="60" step="5"><output for="comic-dim"></output></label>
         </fieldset>
         <fieldset data-for="reading"><legend>阅读操作</legend><div class="settings-switches">
@@ -151,7 +152,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.9</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.10</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">

@@ -349,7 +349,7 @@ function applySettings() {
     const root = document.documentElement;
     root.style.setProperty('--reading-size', prefs.font + 'px');
     root.style.setProperty('--leading', prefs.leading);
-    root.style.setProperty('--comic-dim', prefs.theme === 'night' ? prefs.comicDim / 100 : 0);
+    root.style.setProperty('--comic-dim', prefs.comicDim / 100);
     applyAppearance();
     const settings = element('settings');
     settings.classList.toggle('bottom-sheet', Boolean(active));
@@ -846,7 +846,7 @@ const style = document.documentElement.style;
 for (const [id, name, live] of [
     ['font-size','font', value => style.setProperty('--reading-size', value + 'px')],
     ['line-spacing','leading', value => style.setProperty('--leading', value)],
-    ['comic-dim','comicDim', value => style.setProperty('--comic-dim', prefs.theme === 'night' ? value / 100 : 0)],
+    ['comic-dim','comicDim', value => style.setProperty('--comic-dim', value / 100)],
 ]) {
     const slider = element(id);
     slider.oninput = () => {
