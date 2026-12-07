@@ -2,16 +2,17 @@ import { NOVELS, bookTitle, labelFormat, nodeWithText, openNovel, openComic } fr
 import { prepareImage } from './image-budget.js';
 import { SectionProgress } from './vendor/foliate/progress.js';
 import { clamp, pageMetrics, pickPitch, coverWidths, snapOffset, pageTarget } from './paging.js';
-import * as OpenCC from './vendor/opencc.js';
 
 const byId = id => document.getElementById(id);
 const surface = byId('surface');
 const STRIP_BYTES = 56 * 1024 * 1024;
 const STRIP_PAGES = 8;
-const converters = {
-    simplified: OpenCC.Converter({ from:'twp', to:'cn' }),
-    taiwan: OpenCC.Converter({ from:'cn', to:'twp' }),
-};
+const converters = Object.create(null);
+async function loadConverter(script) {
+    if ((script !== 'simplified' && script !== 'taiwan') || converters[script]) return;
+    const { Converter } = await import('./vendor/opencc.js');
+    converters[script] ||= Converter(script === 'simplified' ? { from:'twp', to:'cn' } : { from:'cn', to:'twp' });
+}
 const convert = (text, script) => converters[script]?.(text) ?? text;
 
 export class Reader {
@@ -210,6 +211,13 @@ export class Reader {
         }
     }
 
+    releaseCaches() {
+        this.stopEnhancement?.();
+        if (this.engine && !this.isNovel && !this.isStrip && !this.busy && this.displayedPage !== null) {
+            this.keepPagedImages(this.isSpread ? [this.displayedPage, this.lastVisiblePage] : [this.displayedPage]);
+        }
+    }
+
     refresh() {
         const progress = this.progress();
         const seek = byId('reader-seek');
@@ -271,8 +279,9 @@ export class Reader {
         return this.sectionProgress.getSection(fraction);
     }
 
-    persist() {
-        if (this.item && this.engine && this.count) this.onPosition(this.item, this.position(), this.isNovel, this.progress());
+    persist(immediate = false) {
+        if (this.item && this.engine && this.count)
+            this.onPosition(this.item, this.position(), this.isNovel, this.progress(), immediate);
         this.refresh();
     }
 
@@ -397,7 +406,7 @@ export class Reader {
             this.cancelPageMotion();
             this.setPageOffset(target);
             this.ratio = extent ? clamp(this.pageOffset() / extent, 0, 1) : 1;
-            this.persist();
+            this.persist(true);
         };
         if (!motion) return finish();
         const start = performance.now();
@@ -479,7 +488,7 @@ export class Reader {
         } finally {
             if (this.draw === renderId) {
                 this.busy = false;
-                this.persist();
+                this.persist(true);
             }
         }
     }
@@ -487,6 +496,7 @@ export class Reader {
     async makeNovelArticle(index, target, renderId) {
         const { layout, script } = this.prefs;
         const engine = this.engine;
+        await loadConverter(script);
         const pending = this.novelQueue.then(() => {
             if (this.draw !== renderId) throw new Error('Chapter superseded');
             return engine.content(index, target);
@@ -540,6 +550,7 @@ export class Reader {
             return;
         }
         surface.className = this.prefs.layout;
+        byId('reader-title').textContent = convert(this.engine.title || bookTitle(this.item), this.prefs.script);
         if (this.isNovelContinuous) article.dataset.section = index;
         this.novelLoading = new Set();
         surface.replaceChildren(article);
@@ -623,7 +634,7 @@ export class Reader {
             .find(element => element.dataset.bookId === link.dataset.anchor);
         if (target) {
             this.goToAnchor(target);
-            this.persist();
+            this.persist(true);
         }
     }
 
@@ -930,7 +941,6 @@ export class Reader {
         this.prefs = { ...next };
         if (this.engine && this.isNovel && (previous.script !== next.script || previous.layout !== next.layout
             || previous.font !== next.font || previous.leading !== next.leading)) {
-            byId('reader-title').textContent = convert(this.engine.title || bookTitle(this.item), next.script);
             return this.show(position.index, position.ratio);
         }
         if (this.engine && !this.isNovel && previous.comic !== next.comic) {

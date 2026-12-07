@@ -5,13 +5,10 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
-import android.util.LruCache;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -31,7 +28,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -49,14 +45,12 @@ public final class MainActivity extends Activity {
     private static final int FOLDER = 12;
     private static final String RESTORE_VIEW = "pendingView";
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
-    private final Object pdfLock = new Object();
-    private final LruCache<String, byte[]> pdfPages = new LruCache<String, byte[]>(16 * 1024 * 1024) {
-        @Override protected int sizeOf(String key, byte[] value) { return value.length; }
-    };
-    private WebView web;
+    private final PdfPages pdfPages = new PdfPages();
+    private volatile WebView web;
     private FrameLayout surface;
     private Library library;
     private SharedPreferences readingState;
+    private ReadingLocations readingLocations;
     private boolean readerReady;
     private boolean reading;
     private boolean immersive;
@@ -90,6 +84,7 @@ public final class MainActivity extends Activity {
         library = new Library(this);
         imports.execute(library::cleanInterruptedWrites);
         readingState = getSharedPreferences("reading_state", MODE_PRIVATE);
+        readingLocations = new ReadingLocations(this);
         surface = new FrameLayout(this);
         surface.setBackgroundColor(Color.rgb(247, 242, 231));
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -147,7 +142,10 @@ public final class MainActivity extends Activity {
                 abandonImportBatch();
                 destroyWebView();
                 readerMode(false, false, false, false);
-                imports.execute(library::cancelTransfers);
+                imports.execute(() -> {
+                    library.cancelTransfers();
+                    library.cleanInterruptedWrites();
+                });
                 surface.post(() -> {
                     if (isFinishing() || isDestroyed() || web != null) return;
                     createWebView();
@@ -206,6 +204,7 @@ public final class MainActivity extends Activity {
     private boolean showingImmersive() { return reading && immersive && !isInMultiWindowMode(); }
 
     private void readerMode(boolean reading, boolean immersive, boolean keepScreenOn, boolean volumeFlip) {
+        if (this.reading && !reading) pdfPages.release();
         this.reading = reading;
         this.immersive = immersive;
         this.volumeFlip = volumeFlip;
@@ -317,41 +316,12 @@ public final class MainActivity extends Activity {
     }
 
     private WebResourceResponse pdfResource(File file, String selector) throws IOException {
-        synchronized (pdfLock) {
-            return renderPdf(file, selector);
+        if ("count".equals(selector)) {
+            byte[] bytes = Integer.toString(pdfPages.count(file)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return resource("text/plain", new ByteArrayInputStream(bytes));
         }
-    }
-
-    private WebResourceResponse renderPdf(File file, String selector) throws IOException {
-        String key = file.getAbsolutePath() + '#' + selector;
-        byte[] cached = pdfPages.get(key);
-        if (cached != null) return resource("image/jpeg", new ByteArrayInputStream(cached));
-        try (ParcelFileDescriptor source = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
-                PdfRenderer renderer = new PdfRenderer(source.dup())) {
-            if ("count".equals(selector)) {
-                byte[] bytes = Integer.toString(renderer.getPageCount()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                return resource("text/plain", new ByteArrayInputStream(bytes));
-            }
-            int index = Integer.parseInt(selector);
-            if (index < 0 || index >= renderer.getPageCount()) return missing();
-            try (PdfRenderer.Page page = renderer.openPage(index)) {
-                float scale = Math.min(3f, 1920f / Math.max(page.getWidth(), page.getHeight()));
-                int width = Math.max(1, Math.round(page.getWidth() * scale));
-                int height = Math.max(1, Math.round(page.getHeight() * scale));
-                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                try {
-                    bitmap.eraseColor(Color.WHITE);
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, buffer);
-                    byte[] image = buffer.toByteArray();
-                    pdfPages.put(key, image);
-                    return resource("image/jpeg", new ByteArrayInputStream(image));
-                } finally {
-                    bitmap.recycle();
-                }
-            }
-        }
+        if (!selector.matches("[0-9]{1,4}")) return missing();
+        return resource("image/jpeg", pdfPages.page(file, Integer.parseInt(selector)));
     }
 
     private String mime(String path) {
@@ -508,6 +478,29 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        releaseReaderCaches();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) releaseReaderCaches();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        releaseReaderCaches();
+    }
+
+    private void releaseReaderCaches() {
+        pdfPages.release();
+        if (web != null) web.evaluateJavascript("window.paperReleaseCaches?.()", null);
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         readerReady = false;
@@ -515,8 +508,9 @@ public final class MainActivity extends Activity {
         library.stopImports();
         imports.execute(library::cancelTransfers);
         imports.shutdown();
-        pdfPages.evictAll();
         destroyWebView();
+        pdfPages.close();
+        readingLocations.close();
     }
 
     final class Bridge {
@@ -564,8 +558,15 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean storeState(String key, String value) {
             if (value == null || value.isEmpty() || value.length() > stateLimit(key)) return false;
-            readingState.edit().putString(key, value).apply();
-            return true;
+            return readingState.edit().putString(key, value).commit();
+        }
+
+        @JavascriptInterface public String loadLocations(String legacy) {
+            return readingLocations.restore(legacy == null ? "{}" : legacy);
+        }
+
+        @JavascriptInterface public boolean saveLocation(String id, String record) {
+            return web == owner && readingLocations.save(id, record);
         }
 
         private int stateLimit(String key) {

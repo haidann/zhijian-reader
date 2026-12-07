@@ -1,4 +1,3 @@
-import DOMPurify from './vendor/purify.es.mjs';
 import { chapterImages, IMAGE_LIMIT } from './image-budget.js';
 
 export const NOVELS = new Set(['mobi', 'azw3', 'epub', 'txt']);
@@ -191,16 +190,16 @@ export function nodeWithText(tag, text) {
 const permittedTags = 'p div span section article h1 h2 h3 h4 h5 h6 br hr em i strong b u s del ins sup sub ruby rt rp rb blockquote q ul ol li dl dt dd table caption thead tbody tfoot tr td th pre code img a figure figcaption small'.split(' ');
 const safeImage = value => /^blob:/.test(value) || /^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(value);
 
-export function safeContent(raw, contentType) {
+function safeContent(raw, contentType, purify) {
     const parser = new DOMParser();
     let document = parser.parseFromString(raw,
         /xhtml|xml/.test(contentType) ? 'application/xhtml+xml' : 'text/html');
     if (!document.body) document = parser.parseFromString(raw, 'text/html');
-    return sanitizeBody(document.body);
+    return sanitizeBody(document.body, purify);
 }
 
-function sanitizeBody(body) {
-    const fragment = DOMPurify.sanitize(body.innerHTML, {
+function sanitizeBody(body, purify) {
+    const fragment = purify.sanitize(body.innerHTML, {
         RETURN_DOM_FRAGMENT:true, ALLOWED_TAGS:permittedTags,
         ALLOWED_ATTR:['src','alt','id','href','colspan','rowspan','width','height'],
         ADD_URI_SAFE_ATTR:['width','height','colspan','rowspan'],
@@ -277,13 +276,14 @@ export async function openNovel(item, getFile, encoding) {
             startIndex:epub ? Math.max(0, sections.findIndex(section => section.linear !== 'no')) : 0,
             cover:epub?.cover ?? (() => book.getCover?.()),
             content: async (index, target) => {
+                const { default:purify } = await import('./vendor/purify.es.mjs');
                 const section = sections[index];
                 if (!section) throw new Error('未找到这个章节。');
                 if (epub) {
                     const { body, document, release } = await epub.readBody(section);
                     try {
                         const anchor = target && book.resolveHref(target.href)?.anchor(document);
-                        const fragment = sanitizeBody(body);
+                        const fragment = sanitizeBody(body, purify);
                         if (!fragment.textContent.trim() && !fragment.querySelector('img')) {
                             throw new Error('这一章没有可显示的正文或图片。');
                         }
@@ -301,7 +301,7 @@ export async function openNovel(item, getFile, encoding) {
                     rawDocuments.set(index, { raw:await response.text(), type:response.headers.get('content-type') || '' });
                 }
                 const { raw, type } = rawDocuments.get(index);
-                const fragment = safeContent(raw, type);
+                const fragment = safeContent(raw, type, purify);
                 const images = chapterImages();
                 for (const node of fragment.querySelectorAll('img')) {
                     const src = node.getAttribute('src');

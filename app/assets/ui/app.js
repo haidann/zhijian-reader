@@ -14,7 +14,6 @@ const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
     shelfOrder:'recent', shelfView:null };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
-const LOCATION_LIMIT = 512 * 1024;
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
 
 function getStored(key, fallback) {
@@ -32,28 +31,43 @@ function getStored(key, fallback) {
 }
 
 function storeState(key, value) {
-    let stored = false;
-    try { stored = bridge?.storeState?.(key, value) === true; }
-    catch (error) { console.warn('Android storage is unavailable', error); }
-    try { localStorage.setItem(key, value); }
-    catch (error) {
-        if (!stored) console.warn('WebView storage is unavailable', error);
-        return stored;
+    try {
+        if (bridge?.storeState) return bridge.storeState(key, value) === true;
+        localStorage.setItem(key, value);
+        return true;
+    } catch (error) {
+        console.warn('Could not save reader data', error);
+        return false;
     }
-    return true;
 }
 
 const savedPrefs = getStored(PREFS, {});
 let prefs = { ...standard, ...savedPrefs, comicDirectionVersion:1 };
 // Earlier versions saved their left-to-right default alongside unrelated settings.
 if (!savedPrefs.comicDirectionVersion && prefs.comic === 'ltr') prefs.comic = 'auto';
-const locations = getStored(LOCATIONS, {});
+const nativeLocations = typeof bridge?.loadLocations === 'function';
+const legacyLocations = getStored(LOCATIONS, {});
+let locations = legacyLocations;
+let locationStoreReady = !nativeLocations;
+if (nativeLocations) {
+    try {
+        const stored = JSON.parse(bridge.loadLocations(JSON.stringify(legacyLocations)) || 'null');
+        if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+            locations = stored;
+            locationStoreReady = true;
+        }
+    } catch (error) {
+        console.warn('Could not restore reading locations', error);
+    }
+}
+const dirtyLocations = new Set();
 let localItems = [];
 let category = 'all';
 let active = null;
 let toastTimer;
 let saveTimer;
 let lastSave = 0;
+let locationSaveFailed = false;
 let searchTimer;
 let pendingRemoval;
 let externalOpen = 0;
@@ -91,38 +105,40 @@ function syncReaderMode() {
     bridge?.setReading?.(Boolean(active), prefs.fullscreen, prefs.keepAwake, prefs.volumeFlip);
 }
 
-function saveLocations() {
+function saveLocations(warn = true) {
     clearTimeout(saveTimer);
     lastSave = Date.now();
-    const value = JSON.stringify(locations);
-    if (value.length <= LOCATION_LIMIT) return storeState(LOCATIONS, value);
-    let length = 2;
-    const entries = [];
-    for (const [id, record] of Object.entries(locations).sort((a,b) => {
-        if (a[0] === active?.id) return -1;
-        if (b[0] === active?.id) return 1;
-        return (Number(Boolean(b[1].bookmarks?.length)) - Number(Boolean(a[1].bookmarks?.length)))
-            || (b[1].lastRead || 0) - (a[1].lastRead || 0);
-    })) {
-        const entry = JSON.stringify(id) + ':' + JSON.stringify(record);
-        if (length + entry.length + 1 > LOCATION_LIMIT) continue;
-        entries.push(entry);
-        length += entry.length + 1;
+    if (!dirtyLocations.size) return true;
+    if (!nativeLocations) {
+        if (storeState(LOCATIONS, JSON.stringify(locations))) dirtyLocations.clear();
+    } else if (locationStoreReady) {
+        for (const id of dirtyLocations) {
+            const record = locations[id];
+            try {
+                if (bridge.saveLocation(id, record ? JSON.stringify(record) : null)) dirtyLocations.delete(id);
+            } catch (error) {
+                console.warn('Could not save reading location', error);
+            }
+        }
     }
-    return storeState(LOCATIONS, '{' + entries.join(',') + '}');
+    const failed = dirtyLocations.size > 0;
+    if (failed && !locationSaveFailed && warn !== false) toast('阅读进度暂时无法保存，请检查设备可用空间。');
+    locationSaveFailed = failed;
+    return !failed;
 }
 window.addEventListener('pagehide', saveLocations);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocations(); });
 
-const reader = new Reader((book, position, novel, fraction) => {
+const reader = new Reader((book, position, novel, fraction, immediate) => {
     const record = locations[book.id] || (locations[book.id] = {});
     const changedPage = record.position?.index !== position.index;
     record.position = position;
     record.novel = novel;
     record.fraction = fraction;
     record.lastRead = Date.now();
+    dirtyLocations.add(book.id);
     updateBookmarkButton();
-    if (changedPage || Date.now() - lastSave > 750) saveLocations();
+    if (immediate || changedPage || Date.now() - lastSave > 750) saveLocations();
     else {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(saveLocations, 150);
@@ -134,6 +150,7 @@ const reader = new Reader((book, position, novel, fraction) => {
 }, () => {
     toast('当前设备暂不支持轻量超分，正在显示原图');
 });
+window.paperReleaseCaches = () => reader.releaseCaches();
 
 function toast(text) {
     clearTimeout(toastTimer);
@@ -335,6 +352,7 @@ function setComicView(view, position = reader.position()) {
     if (!active || reader.isNovel) return;
     const record = locations[active.id] || (locations[active.id] = {});
     record.view = view;
+    dirtyLocations.add(active.id);
     saveLocations();
     applySettings();
     reader.settings(bookPrefs(), position);
@@ -485,9 +503,10 @@ function removeBookmark(bookmark) {
     const index = bookmarks.indexOf(bookmark);
     if (index < 0) return;
     bookmarks.splice(index, 1);
+    dirtyLocations.add(active.id);
     updateBookmarkButton();
     if (element('contents').open) renderBookmarks();
-    toast(saveLocations() ? '已移除书签' : '书签已移除，设备暂时无法保存。');
+    toast(saveLocations(false) ? '已移除书签' : '书签已移除，设备暂时无法保存。');
 }
 
 function toggleBookmark() {
@@ -497,10 +516,11 @@ function toggleBookmark() {
     const position = reader.position();
     const marked = bookmarks.find(item => samePosition(item, position));
     if (marked) return removeBookmark(marked);
+    if (bookmarks.length >= 100) return toast('这本书已有 100 个书签，请先移除一个。');
     bookmarks.unshift({ ...position, chapter:reader.chapterName });
-    if (bookmarks.length > 100) bookmarks.pop();
+    dirtyLocations.add(active.id);
     updateBookmarkButton();
-    toast(saveLocations() ? '已添加书签' : '书签已添加，设备暂时无法保存。');
+    toast(saveLocations(false) ? '已添加书签' : '书签已添加，设备暂时无法保存。');
 }
 
 function importStatus(message) {
@@ -707,6 +727,7 @@ element('remove-book').addEventListener('close', event => {
     if (!removed) return toast('移除失败');
     covers.remove(item.id);
     delete locations[item.id];
+    dirtyLocations.add(item.id);
     refreshLocalLibrary();
     saveLocations();
     displayShelf();

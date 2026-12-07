@@ -33,6 +33,8 @@ try {
     const page = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
     page.setDefaultTimeout(9000);
     const fatal = [];
+    const requestedModules = new Set();
+    page.on('request', request => requestedModules.add(new URL(request.url()).pathname));
     page.on('pageerror', error => fatal.push(error.message));
     page.on('console', message => {
         if (message.type() === 'error' && !message.text().includes('favicon.ico')) {
@@ -48,6 +50,8 @@ try {
     await page.locator('#library-settings').click();
     assert.equal(await page.locator('[data-setting="palette"][data-value="iris"]').getAttribute('aria-pressed'), 'true');
     await page.locator('[data-close="settings"]').click();
+    assert.equal(requestedModules.has('/vendor/opencc.js'), false);
+    assert.equal(requestedModules.has('/vendor/purify.es.mjs'), false);
 
     const surface = page.locator('#surface');
     const novel = page.locator('article.novel');
@@ -73,9 +77,12 @@ try {
 
     await page.locator('#sample-book').click();
     await expectText('.novel', '计算机和一部旧收音机');
+    assert.equal(requestedModules.has('/vendor/purify.es.mjs'), true);
+    assert.equal(requestedModules.has('/vendor/opencc.js'), false);
     await change('script', 'taiwan');
     await expectText('.novel', '計算機和一部舊收音機');
     await expectText('.novel', '軟體');
+    assert.equal(requestedModules.has('/vendor/opencc.js'), true);
     await change('layout', 'vertical');
     await page.locator('article.novel.vertical').waitFor();
     assert.equal(await novel.evaluate(node => getComputedStyle(node).writingMode), 'vertical-rl');

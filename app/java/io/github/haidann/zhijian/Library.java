@@ -46,7 +46,7 @@ import java.util.zip.Deflater;
 
 final class Library {
     private static final Object PUBLISH_LOCK = new Object();
-    private static boolean cleanedStaging;
+    private static final Set<File> ACTIVE_WRITES = new HashSet<>();
     private static final long MAX_BYTES = 350L * 1024 * 1024;
     private static final long MAX_IMAGE_BYTES = 36L * 1024 * 1024;
     private static final long MAX_METADATA_BYTES = 4L * 1024 * 1024;
@@ -74,6 +74,7 @@ final class Library {
         long pageOffset;
         long bytes;
         boolean failed;
+        boolean finished;
 
         Conversion(File temp, int pages) throws IOException {
             this.temp = temp;
@@ -91,17 +92,18 @@ final class Library {
         }
     }
 
-    private static boolean validId(String id) { return id != null && ID.matcher(id).matches(); }
+    static boolean validId(String id) { return id != null && ID.matcher(id).matches(); }
 
     boolean beginConversion(String id, int count) {
         if (!validId(id) || count < 1 || count > MAX_IMAGES) return false;
         synchronized (PUBLISH_LOCK) {
-            if (closed || conversions.containsKey(id)) return false;
             File dir = new File(root, id);
+            if (closed || ACTIVE_WRITES.contains(dir)) return false;
             try {
                 String format = readMetadata(dir).optString("format");
                 if (!("mobi".equals(format) || "azw3".equals(format)) || !new File(dir, "content").isFile()) return false;
                 conversions.put(id, new Conversion(new File(dir, "converted.tmp"), count));
+                ACTIVE_WRITES.add(dir);
                 return true;
             } catch (IOException | JSONException error) {
                 return false;
@@ -153,7 +155,8 @@ final class Library {
         Conversion state = conversion(id);
         if (state == null) return null;
         synchronized (state) {
-            if (conversion(id) != state) return null;
+            if (state.finished) return null;
+            state.finished = true;
             File dir = new File(root, id);
             File converted = new File(dir, "converted");
             File metadata = new File(dir, "book.json");
@@ -194,13 +197,17 @@ final class Library {
                 }
                 return book.toString();
             } catch (Exception error) {
+                Log.w("Zhijian", "Could not publish converted book", error);
                 return null;
             } finally {
                 state.fail();
                 state.close();
                 newMetadata.delete();
                 if (moved && !published) converted.delete();
-                synchronized (PUBLISH_LOCK) { conversions.remove(id, state); }
+                synchronized (PUBLISH_LOCK) {
+                    conversions.remove(id, state);
+                    ACTIVE_WRITES.remove(dir);
+                }
             }
         }
     }
@@ -222,30 +229,35 @@ final class Library {
     }
 
     void cleanInterruptedWrites() {
-        synchronized (PUBLISH_LOCK) {
-            if (cleanedStaging) return;
-            cleanedStaging = true;
-        }
         File[] dirs = root.listFiles(File::isDirectory);
         if (dirs == null) return;
         for (File dir : dirs) {
             String name = dir.getName();
-            if (name.startsWith(".") && validId(name.substring(1).replaceFirst("\\.deleted$", ""))) removeTree(dir);
-            if (!validId(name)) continue;
-            new File(dir, "converted.tmp").delete();
-            new File(dir, "book.json.tmp").delete();
-            new File(dir, "cover.tmp").delete();
-            try {
-                JSONObject book = readMetadata(dir);
-                File original = new File(dir, "content");
-                File converted = new File(dir, "converted");
-                if ("converted".equals(book.optString("contentFile"))) {
-                    if (converted.isFile() && converted.length() == book.optLong("size") && syncPublishedDirectory(dir))
-                        original.delete();
-                } else if (original.isFile() && original.length() == book.optLong("size")) converted.delete();
-            } catch (IOException | JSONException ignored) {
-                // Keep the user's book files available if their index is damaged.
+            synchronized (PUBLISH_LOCK) {
+                if (ACTIVE_WRITES.contains(dir)) continue;
+                if (validId(name)) {
+                    cleanBookDirectory(dir);
+                    continue;
+                }
             }
+            if (name.startsWith(".") && validId(name.substring(1).replaceFirst("\\.deleted$", ""))) removeTree(dir);
+        }
+    }
+
+    private void cleanBookDirectory(File dir) {
+        new File(dir, "converted.tmp").delete();
+        new File(dir, "book.json.tmp").delete();
+        new File(dir, "cover.tmp").delete();
+        File original = new File(dir, "content");
+        File converted = new File(dir, "converted");
+        if (!original.isFile() || !converted.isFile()) return;
+        try {
+            JSONObject book = readMetadata(dir);
+            if ("converted".equals(book.optString("contentFile"))) {
+                if (converted.length() == book.optLong("size") && syncPublishedDirectory(dir)) original.delete();
+            } else if (original.length() == book.optLong("size")) converted.delete();
+        } catch (IOException | JSONException ignored) {
+            // Keep both copies when the index cannot identify the published one.
         }
     }
 
@@ -340,7 +352,7 @@ final class Library {
             }
             return book;
         } finally {
-            if (!pending) removeTree(staging);
+            if (!pending) discardStaging(staging);
         }
     }
 
@@ -366,10 +378,11 @@ final class Library {
                 publish(staging, book);
                 return book;
             }
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            Log.w("Zhijian", "Could not publish comic import", error);
             return null;
         } finally {
-            if (pending != null) removeTree(staging);
+            if (pending != null) discardStaging(staging);
         }
     }
 
@@ -377,7 +390,7 @@ final class Library {
         if (!validId(id)) return;
         PendingArchive pending;
         synchronized (PUBLISH_LOCK) { pending = pendingArchives.remove(id); }
-        if (pending != null) removeTree(new File(root, "." + id));
+        if (pending != null) discardStaging(new File(root, "." + id));
     }
 
     void cancelTransfers() {
@@ -548,7 +561,7 @@ final class Library {
             }
             return book;
         } finally {
-            removeTree(staging);
+            discardStaging(staging);
         }
     }
 
@@ -585,8 +598,19 @@ final class Library {
 
     private File newStaging(String id) throws IOException {
         File staging = new File(root, "." + id);
-        if (!staging.mkdir()) throw new IOException("无法在设备上创建书籍数据");
+        synchronized (PUBLISH_LOCK) {
+            if (closed || !staging.mkdir()) throw new IOException("无法在设备上创建书籍数据");
+            ACTIVE_WRITES.add(staging);
+        }
         return staging;
+    }
+
+    private void discardStaging(File staging) {
+        try {
+            removeTree(staging);
+        } finally {
+            synchronized (PUBLISH_LOCK) { ACTIVE_WRITES.remove(staging); }
+        }
     }
 
     private void publish(File staging, JSONObject book) throws Exception {
@@ -746,7 +770,7 @@ final class Library {
         File dir = new File(root, id);
         File tombstone = new File(root, "." + id + ".deleted");
         synchronized (PUBLISH_LOCK) {
-            if (closed || conversions.containsKey(id) || !dir.renameTo(tombstone)) return false;
+            if (closed || ACTIVE_WRITES.contains(dir) || !dir.renameTo(tombstone)) return false;
         }
         removeTree(tombstone);
         return true;
