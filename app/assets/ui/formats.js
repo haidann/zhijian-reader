@@ -95,6 +95,10 @@ async function fromArchive(file) {
 }
 
 export async function openComic(item, getFile) {
+    if (item.online) {
+        if (!Number.isInteger(item.count) || item.count < 1 || item.count > PAGE_LIMIT) throw new Error('书源没有返回有效页数。');
+        return { pages:Array(item.count).fill(null), load:index => '/online/' + item.online + '/' + index };
+    }
     if (item.format === 'folder') {
         const pages = sortedPages(item.pages || []);
         return { pages, load: index => '/book/' + item.id + '/' + pages[index].file };

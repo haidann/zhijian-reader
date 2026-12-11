@@ -3,6 +3,7 @@ import { Reader, convert } from './reader.js';
 import { appearance, defaultColor, validColor } from './appearance.js';
 import { shelfCovers } from './shelf-covers.js';
 import { inspectImage } from './image-budget.js';
+import { onlineCatalog } from './catalog.js';
 
 const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
@@ -289,9 +290,10 @@ function displayShelf() {
 
 async function getSource(item) {
     if (preview.has(item.id)) return preview.get(item.id).file;
-    const url = item.id === SAMPLE.id ? './sample.mobi' : '/book/' + item.id + '/content';
+    const url = item.online ? '/online/' + item.online + '/text'
+        : item.id === SAMPLE.id ? './sample.mobi' : '/book/' + item.id + '/content';
     const response = await fetch(url);
-    if (!response.ok) throw new Error('书籍文件丢失，请重新导入。');
+    if (!response.ok) throw new Error(item.online ? '书源正文无法读取，请检查网络或从目录重试。' : '书籍文件丢失，请重新导入。');
     return new File([await response.blob()], item.name);
 }
 
@@ -299,7 +301,9 @@ async function openBook(item) {
     if (item.damaged) return toast('书库文件损坏，请重新导入。');
     clearTimeout(tapTimer);
     clearTimeout(controlsTimer);
+    if (active?.online && active.online !== item.online) bridge?.closeCatalog?.(active.online);
     active = item;
+    element('back').setAttribute('aria-label', item.fromCatalog ? '返回书源目录' : '返回书架');
     syncReaderMode();
     document.body.classList.add('reader-open');
     element('library').hidden = true;
@@ -316,8 +320,10 @@ async function openBook(item) {
 
 function backToShelf() {
     if (!active) return false;
+    const { fromCatalog, online } = active;
     saveLocations();
     reader.close();
+    if (online) bridge?.closeCatalog?.(online);
     active = null;
     document.body.classList.remove('reader-open');
     clearTimeout(controlsTimer);
@@ -328,6 +334,7 @@ function backToShelf() {
     element('library').hidden = false;
     applyAppearance();
     displayShelf();
+    if (fromCatalog) showCatalog();
     return true;
 }
 
@@ -346,7 +353,12 @@ function applyAppearance() {
     bridge?.applyTheme?.(background, dark);
 }
 
-function bookPrefs() { return { ...prefs, comic:locations[active?.id]?.view ?? prefs.comic }; }
+function catalogText(item) { return item?.format === 'txt' && (item.online || item.source === 'copycopy'); }
+
+function bookPrefs() {
+    const comic = locations[active?.id]?.view ?? (active?.strip && prefs.comic === 'auto' ? 'scroll' : prefs.comic);
+    return { ...prefs, comic, encoding:catalogText(active) ? 'utf-8' : prefs.encoding };
+}
 
 function setComicView(view, position = reader.position()) {
     if (!active || reader.isNovel) return;
@@ -379,7 +391,7 @@ function applySettings() {
     }
     for (const group of document.querySelectorAll('#settings fieldset[data-for]')) {
         const scope = group.dataset.for;
-        if (group.id === 'encoding-setting') group.hidden = active?.format !== 'txt';
+        if (group.id === 'encoding-setting') group.hidden = active?.format !== 'txt' || Boolean(catalogText(active));
         else if (active) group.hidden = scope !== 'reading' && scope !== (reader.isNovel ? 'novel' : 'comic');
         else group.hidden = (scope === 'general') !== (settingsTab === 'general');
     }
@@ -891,6 +903,12 @@ document.addEventListener('keydown', event => {
     }
 });
 
+const showCatalog = onlineCatalog(bridge, {
+    openBook,
+    lookup:id => localItems.find(item => item.id === id && !item.damaged),
+    refreshLibrary:window.paperLibraryResumed,
+    toast,
+});
 applySettings();
 refreshLocalLibrary();
 displayShelf();

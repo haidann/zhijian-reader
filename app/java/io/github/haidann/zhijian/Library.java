@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -304,6 +305,54 @@ final class Library {
 
     JSONObject openFile(Uri uri, String mime) throws Exception {
         return importFile(uri, mime, true, NEVER_CANCELLED);
+    }
+
+    JSONObject saveOnline(CopyCatalog.Chapter chapter, BooleanSupplier cancelled,
+            BiConsumer<Integer, Integer> progress) throws Exception {
+        File dir = new File(root, chapter.id);
+        if (dir.isDirectory()) return readMetadata(dir);
+        File staging = newStaging(chapter.id);
+        try {
+            File content = new File(staging, "content");
+            try (FileOutputStream file = new FileOutputStream(content)) {
+                if (chapter.manga) {
+                    long size = 0;
+                    progress.accept(0, chapter.pages.size());
+                    try (ZipOutputStream archive = new ZipOutputStream(file)) {
+                        archive.setLevel(Deflater.NO_COMPRESSION);
+                        for (int i = 0; i < chapter.pages.size(); i++) {
+                            checkCancelled(cancelled);
+                            CopyCatalog.Data image = CopyCatalog.image(chapter, i, cancelled);
+                            size += image.bytes.length;
+                            if (size > MAX_BYTES) throw new IOException("漫画超过 350 MB，请选择较短的章节。");
+                            archive.putNextEntry(new ZipEntry(String.format(Locale.ROOT, "%04d.%s", i + 1, image.suffix())));
+                            archive.write(image.bytes);
+                            archive.closeEntry();
+                            progress.accept(i + 1, chapter.pages.size());
+                        }
+                        archive.finish();
+                        file.getFD().sync();
+                    }
+                } else {
+                    progress.accept(0, 1);
+                    file.write(CopyCatalog.text(chapter, cancelled).bytes);
+                    file.getFD().sync();
+                    progress.accept(1, 1);
+                }
+            }
+            if (content.length() > MAX_BYTES) throw new IOException("漫画超过 350 MB。");
+            JSONObject book = metadata(chapter.id, chapter.filename(), chapter.manga ? "cbz" : "txt", content.length())
+                    .put("source", "copycopy");
+            if (chapter.strip) book.put("strip", true);
+            synchronized (PUBLISH_LOCK) {
+                checkCancelled(cancelled);
+                if (dir.isDirectory()) return readMetadata(dir);
+                publish(staging, book);
+            }
+            return book;
+        } finally {
+            discardStaging(staging);
+        }
     }
 
     private JSONObject importFile(Uri uri, String mime, boolean reuse, BooleanSupplier cancelled) throws Exception {

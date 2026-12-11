@@ -320,6 +320,79 @@ try {
     await delayed.close();
     console.log('PASS old page remains visible until delayed next page is decoded');
 
+    const catalog = await browser.newPage({ viewport:{ width:390, height:844 }, isMobile:true, hasTouch:true });
+    const catalogErrors = [];
+    const onlineRequests = [];
+    const savedChapter = { id:'4ce2c2f3-5cf5-35c9-9c09-08d932e71904', name:'远山漫画 · 第 1 话.cbz', format:'cbz', size:200 };
+    catalog.on('pageerror', error => catalogErrors.push(error.message));
+    await catalog.addInitScript(book => {
+        localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off', encoding:'big5' }));
+        let saved = [];
+        window.closedOnline = [];
+        window.PaperAndroid = {
+            books:() => JSON.stringify(saved),
+            closeCatalog:session => window.closedOnline.push(session),
+            cancelCatalog:() => {},
+            downloadCatalog:id => {
+                window.paperCatalogDownload({ id, running:true, done:1, total:2 });
+                saved = [book];
+                window.paperCatalogDownload({ id, running:false, book });
+            },
+        };
+    }, savedChapter);
+    await catalog.route('**/catalog/**', route => {
+        const url = new URL(route.request().url());
+        const manga = url.searchParams.get('type') === 'manga';
+        const work = manga ? '远山漫画' : '远山小说';
+        const action = url.pathname.split('/').at(-1);
+        const data = {
+            search:{ items:[{ id:'mountains', name:work }], next:-1 },
+            detail:{ name:work, summary:'验收作品', groups:[{ id:'default', name:'正篇' }] },
+            chapters:{ items:[{ id:'chapter-1', name:'第 1 章', bookId:manga ? savedChapter.id : 'test-novel' },
+                { id:'locked', name:'授权样本', locked:true }], next:-1 },
+            preview:manga ? { ...savedChapter, online:'manga-session', count:2 }
+                : { id:'test-novel', name:'远山小说.txt', format:'txt', online:'novel-session' },
+        };
+        return route.fulfill({ json:data[action] });
+    });
+    await catalog.route('**/online/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        onlineRequests.push(path);
+        if (path.endsWith('/text')) return route.fulfill({ body:'第一章 远山\n月光照着远山的石阶。', contentType:'text/plain; charset=utf-8' });
+        return route.fulfill({ body:path.endsWith('/0') ? pageOne : pageTwo, contentType:'image/png' });
+    });
+    await catalog.route('**/book/' + savedChapter.id + '/content', route => route.fulfill({ body:cbz }));
+    await catalog.goto('http://127.0.0.1:' + server.address().port);
+    assert.equal(onlineRequests.length, 0);
+    await catalog.locator('#open-catalog').click();
+    await catalog.locator('#catalog-keyword').fill('远山');
+    await catalog.getByRole('button', { name:'搜索', exact:true }).click();
+    await catalog.locator('.catalog-entry').filter({ hasText:'远山漫画' }).click();
+    await catalog.getByRole('button', { name:'在线阅读', exact:true }).click();
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    await catalog.locator('#next').click();
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await catalog.locator('#back').click();
+    assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session']);
+    await catalog.getByRole('button', { name:'下载', exact:true }).click();
+    await catalog.getByText('下载完成，已加入书架。').waitFor();
+    const priorOnline = onlineRequests.length;
+    await catalog.getByRole('button', { name:'离线阅读', exact:true }).click();
+    await catalog.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 3');
+    assert.equal(onlineRequests.length, priorOnline);
+    await catalog.locator('#back').click();
+    await catalog.locator('#catalog-back').click();
+    await catalog.getByRole('button', { name:'轻小说', exact:true }).click();
+    await catalog.locator('.catalog-entry').filter({ hasText:'远山小说' }).click();
+    await catalog.getByRole('button', { name:'在线阅读', exact:true }).click();
+    await catalog.locator('.novel').getByText('月光照着远山的石阶。').waitFor();
+    await catalog.locator('#back').click();
+    assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session', 'novel-session']);
+    await catalog.getByText('需书源授权').waitFor();
+    assert.deepEqual(catalogErrors, []);
+    await catalog.close();
+    console.log('PASS online manga and novel flow, one-tap download, shared position and offline shelf');
+
     const controls = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
     await controls.addInitScript(() => {
         delete Array.prototype.toReversed;

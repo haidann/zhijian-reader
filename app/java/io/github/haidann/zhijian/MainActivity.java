@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
@@ -45,6 +46,8 @@ public final class MainActivity extends Activity {
     private static final int FOLDER = 12;
     private static final String RESTORE_VIEW = "pendingView";
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
+    private final ExecutorService downloads = Executors.newSingleThreadExecutor();
+    private final CopyCatalog catalog = new CopyCatalog();
     private final PdfPages pdfPages = new PdfPages();
     private volatile WebView web;
     private FrameLayout surface;
@@ -60,6 +63,7 @@ public final class MainActivity extends Activity {
     private Intent activeView;
     private ImportBatch importBatch;
     private int nextBatchId;
+    private AtomicBoolean onlineDownload;
 
     private static final class ImportBatch {
         final int id;
@@ -140,6 +144,8 @@ public final class MainActivity extends Activity {
                 if (view != web) return true;
                 readerReady = false;
                 abandonImportBatch();
+                cancelCatalogDownload();
+                catalog.reset();
                 destroyWebView();
                 readerMode(false, false, false, false);
                 imports.execute(() -> {
@@ -309,10 +315,85 @@ public final class MainActivity extends Activity {
             if ("pdf".equals(route) && segments.size() == 3) {
                 return pdfResource(library.file(segments.get(1), "content"), segments.get(2));
             }
+            if ("catalog".equals(route) && segments.size() == 2) {
+                if ("cover".equals(segments.get(1))) return catalogContent(CopyCatalog.cover(uri.getQueryParameter("url")));
+                return catalogQuery(segments.get(1), uri);
+            }
+            if ("online".equals(route) && segments.size() == 3) {
+                CopyCatalog.Chapter chapter = catalog.session(segments.get(1));
+                if (chapter == null) return missing();
+                String selector = segments.get(2);
+                if (!chapter.manga && "text".equals(selector))
+                    return catalogContent(CopyCatalog.text(chapter, () -> catalog.session(segments.get(1)) == null));
+                if (chapter.manga && selector.matches("[0-9]{1,4}"))
+                    return catalogContent(CopyCatalog.image(chapter, Integer.parseInt(selector),
+                            () -> catalog.session(segments.get(1)) == null));
+            }
         } catch (IOException | RuntimeException ignored) {
             return missing();
         }
         return missing();
+    }
+
+    private WebResourceResponse catalogQuery(String action, Uri uri) {
+        JSONObject result;
+        try {
+            result = catalog.query(action, uri);
+        } catch (IOException | org.json.JSONException error) {
+            try { result = new JSONObject().put("error", fileError(error)); }
+            catch (org.json.JSONException impossible) { return missing(); }
+        }
+        return catalogContent(new CopyCatalog.Data(result.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), "application/json"));
+    }
+
+    private WebResourceResponse catalogContent(CopyCatalog.Data data) {
+        boolean text = "text/plain".equals(data.mime) || "application/json".equals(data.mime);
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("Cache-Control", "no-store");
+        return new WebResourceResponse(data.mime, text ? "UTF-8" : null, 200, "OK", headers, new ByteArrayInputStream(data.bytes));
+    }
+
+    private void startCatalogDownload(WebView owner, int request, String type, String work, String chapter,
+            String title, String name) {
+        if (web != owner || downloads.isShutdown()) return;
+        if (onlineDownload != null) {
+            catalogEvent(owner, request, false, 0, 0, null, "已有正在进行的下载。");
+            return;
+        }
+        AtomicBoolean cancelled = new AtomicBoolean();
+        onlineDownload = cancelled;
+        downloads.execute(() -> {
+            JSONObject book = null;
+            String error = null;
+            try {
+                CopyCatalog.Chapter entry = catalog.chapter(type, work, chapter, title, name);
+                book = library.saveOnline(entry, cancelled::get, (done, total) -> runOnUiThread(
+                        () -> catalogEvent(owner, request, true, done, total, null, "")));
+            } catch (Exception failure) {
+                error = cancelled.get() ? "已取消下载。" : fileError(failure);
+            }
+            JSONObject saved = book;
+            String message = error;
+            runOnUiThread(() -> {
+                if (onlineDownload == cancelled) onlineDownload = null;
+                catalogEvent(owner, request, false, 0, 0, saved, message);
+            });
+        });
+    }
+
+    private void catalogEvent(WebView owner, int request, boolean running, int done, int total, JSONObject book, String error) {
+        if (web != owner) return;
+        try {
+            JSONObject event = new JSONObject().put("id", request).put("running", running)
+                    .put("done", done).put("total", total).put("book", book == null ? JSONObject.NULL : book)
+                    .put("error", error == null ? "" : error);
+            owner.evaluateJavascript("window.paperCatalogDownload?.(" + jsJson(event) + ")", null);
+        } catch (org.json.JSONException impossible) { throw new AssertionError(impossible); }
+    }
+
+    private void cancelCatalogDownload() {
+        if (onlineDownload != null) onlineDownload.set(true);
     }
 
     private WebResourceResponse pdfResource(File file, String selector) throws IOException {
@@ -508,6 +589,9 @@ public final class MainActivity extends Activity {
         library.stopImports();
         imports.execute(library::cancelTransfers);
         imports.shutdown();
+        cancelCatalogDownload();
+        downloads.shutdown();
+        catalog.reset();
         destroyWebView();
         pdfPages.close();
         readingLocations.close();
@@ -536,6 +620,12 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean deleteBook(String id) { return library.remove(id); }
         @JavascriptInterface public void selectFiles() { runOnUiThread(() -> { if (web == owner) choose(false); }); }
+        @JavascriptInterface public void downloadCatalog(int request, String type, String work, String chapter,
+                String title, String name) {
+            runOnUiThread(() -> startCatalogDownload(owner, request, type, work, chapter, title, name));
+        }
+        @JavascriptInterface public void cancelCatalog() { runOnUiThread(() -> { if (web == owner) cancelCatalogDownload(); }); }
+        @JavascriptInterface public void closeCatalog(String session) { if (web == owner) catalog.close(session); }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
         @JavascriptInterface public void cancelImport(int id) {
             runOnUiThread(() -> {

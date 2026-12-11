@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.haidann.zhijian"
-    android:versionCode="15"
-    android:versionName="0.2.12">
+    android:versionCode="16"
+    android:versionName="0.2.13">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="纸间"
         android:icon="@drawable/ic_launcher"
         android:theme="@style/AppTheme"

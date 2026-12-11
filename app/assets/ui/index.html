@@ -14,7 +14,10 @@
     <main id="library">
         <header class="shelf-header">
             <div class="wordmark"><span class="book-mark" aria-hidden="true"></span><h1>纸间</h1></div>
-            <button class="quiet" id="library-settings" type="button">设置</button>
+            <div class="shelf-header-actions">
+                <button class="quiet" id="open-catalog" type="button" hidden>在线书源</button>
+                <button class="quiet" id="library-settings" type="button">设置</button>
+            </div>
         </header>
         <section class="library-content" aria-labelledby="shelf-label">
             <div class="shelf-heading">
@@ -87,6 +90,38 @@
         </footer>
     </section>
 
+    <dialog id="catalog" aria-labelledby="catalog-title">
+        <header class="catalog-header">
+            <button class="quiet back" id="catalog-back" type="button" aria-label="返回搜索结果" hidden>‹</button>
+            <h2 id="catalog-title">在线书源</h2>
+            <button class="quiet" data-close="catalog" type="button" autofocus>关闭</button>
+        </header>
+        <div id="catalog-search-view">
+            <div class="segmented catalog-types" role="group" aria-label="书源类型">
+                <button type="button" data-catalog-type="manga" aria-pressed="true">漫画</button>
+                <button type="button" data-catalog-type="novel" aria-pressed="false">轻小说</button>
+            </div>
+            <form id="catalog-search" class="catalog-search">
+                <label class="search"><span aria-hidden="true">⌕</span><input id="catalog-keyword" type="search"
+                    placeholder="搜索书名或关键词" aria-label="搜索在线书源" maxlength="70" required></label>
+                <button type="submit" class="primary">搜索</button>
+            </form>
+        </div>
+        <section id="catalog-work" hidden aria-label="作品目录">
+            <h3 id="catalog-work-title"></h3>
+            <p id="catalog-summary" class="muted"></p>
+            <label id="catalog-group-label">章节分组 <select id="catalog-group"></select></label>
+        </section>
+        <p id="catalog-status" class="catalog-status muted" role="status"></p>
+        <ul id="catalog-list" class="catalog-list"></ul>
+        <button id="catalog-more" class="secondary" type="button" hidden>加载更多</button>
+        <div id="catalog-download" class="catalog-download" hidden>
+            <p id="catalog-download-status" role="status"></p>
+            <progress id="catalog-download-progress" aria-label="下载进度"></progress>
+            <button id="catalog-cancel" class="quiet" type="button">取消下载</button>
+        </div>
+    </dialog>
+
     <dialog id="settings" aria-labelledby="settings-title">
         <div class="dialog-heading"><h2 id="settings-title">设置</h2><button class="quiet" data-close="settings" type="button" autofocus>完成</button></div>
         <div class="segmented settings-tabs" id="settings-tabs" role="group" aria-label="设置分类">
@@ -152,7 +187,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.12</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.13</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">

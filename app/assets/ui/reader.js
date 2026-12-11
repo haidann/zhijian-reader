@@ -233,7 +233,8 @@ export class Reader {
                 ? (this.index + 1) + '–' + (this.lastVisiblePage + 1) + ' / ' + this.count
                 : (this.index + 1) + ' / ' + this.count;
         byId('reader-chapter').textContent = this.isNovel ? convert(this.chapterName, this.prefs.script)
-            : this.item && this.count ? labelFormat(this.item) + ' · ' + (this.isStrip ? '条漫' : this.isReversed ? '右起' : '左起') : '';
+            : this.item && this.count ? (this.item.online ? '在线' : labelFormat(this.item)) + ' · '
+                + (this.isStrip ? '条漫' : this.isReversed ? '右起' : '左起') : '';
         byId('bookmark').disabled = !this.engine || !this.count;
         byId('toc').disabled = !this.engine || !this.count;
         byId('toc').textContent = this.isNovel ? '目录' : '跳页';
