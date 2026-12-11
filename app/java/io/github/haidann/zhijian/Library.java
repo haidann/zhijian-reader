@@ -310,7 +310,7 @@ final class Library {
     JSONObject saveOnline(CopyCatalog.Chapter chapter, BooleanSupplier cancelled,
             BiConsumer<Integer, Integer> progress) throws Exception {
         File dir = new File(root, chapter.id);
-        if (dir.isDirectory()) return readMetadata(dir);
+        if (dir.isDirectory()) return existingOnline(chapter.id);
         File staging = newStaging(chapter.id);
         try {
             File content = new File(staging, "content");
@@ -346,12 +346,31 @@ final class Library {
             if (chapter.strip) book.put("strip", true);
             synchronized (PUBLISH_LOCK) {
                 checkCancelled(cancelled);
-                if (dir.isDirectory()) return readMetadata(dir);
+                if (dir.isDirectory()) return existingOnline(chapter.id);
                 publish(staging, book);
             }
             return book;
         } finally {
             discardStaging(staging);
+        }
+    }
+
+    private JSONObject existingOnline(String id) throws IOException {
+        JSONObject book = downloaded(id);
+        if (book == null) throw new IOException("书架中的旧下载已损坏，请移除该书后重试。");
+        return book;
+    }
+
+    JSONObject downloaded(String id) {
+        if (!validId(id)) return null;
+        try {
+            File dir = new File(root, id);
+            JSONObject book = readMetadata(dir);
+            File content = bookContent(dir, book);
+            return "copycopy".equals(book.optString("source")) && content.isFile()
+                    && content.length() == book.optLong("size") ? book : null;
+        } catch (IOException | JSONException missing) {
+            return null;
         }
     }
 

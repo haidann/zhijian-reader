@@ -1,6 +1,6 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[下载 v0.2.13](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.13)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[下载 v0.2.14](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.14)
 
 ## 试读
 
@@ -22,7 +22,9 @@ Android 版按书保存进度、书签和阅读方向。从旧版覆盖安装会
 
 ## 在线书源
 
-在书架点「在线书源」，选择漫画或轻小说，搜索书名并打开目录。每个可用章节可选择「阅读」或「下载」。漫画按话下载为 CBZ，轻小说按卷保存为 UTF-8 TXT，下载完成会加入本地书架，可以断网阅读。在线阅读和已下载副本共用进度。轻小说接口当前使用文字正文，下载为 TXT。
+底部导航提供「首页」「分类」「排行」「书架」「下载」。首页可切换漫画或轻小说，查看最近更新和人气推荐，并按书名搜索。分类可按题材及排序方式筛选。漫画排行提供日、周、月、总榜和男频、女频切换，轻小说提供人气榜和更新榜。
+
+作品目录支持在线阅读、单章下载和多选入队。下载管理可看进度、取消、重试及离线打开，未完成的队列会在下次打开应用时恢复。漫画按话保存为 CBZ，轻小说文字正文按卷保存为 UTF-8 TXT。在线阅读和已下载副本共用进度。在线漫画工具栏的「超分」可以即时切换轻量 Anime4K 和原图。
 
 书源接口和目录流程参考 [Copycopy](https://github.com/sui1559/Copycopy) 的 MIT 实现，版权许可见 [Copycopy-MIT.txt](app/assets/ui/licenses/Copycopy-MIT.txt)。应用在使用在线书源时请求拷贝接口与已知 CDN。本地导入和书架阅读无需网络。
 
@@ -46,7 +48,7 @@ Android 版按书保存进度、书签和阅读方向。从旧版覆盖安装会
 .\build.ps1 -AndroidJar "$env:ANDROID_HOME/platforms/android-35/android.jar" -BuildTools "$env:ANDROID_HOME/build-tools/35.0.0"
 ```
 
-签名构建时传入自己的 `-SigningKey` 和 `-KeyAlias`，并在环境中提供 `PAPER_KEY_PASSWORD`。相同应用 ID、同一签名密钥和递增的版本号用于保留数据的覆盖升级。版本 APK 下载见私有仓库 Releases。
+签名构建时传入自己的 `-SigningKey` 和 `-KeyAlias`，并在环境中提供 `PAPER_KEY_PASSWORD`。相同应用 ID、同一签名密钥和递增的版本号用于保留数据的覆盖升级。签名 APK 可从 [GitHub Releases](https://github.com/haidann/zhijian-reader/releases) 下载。
 
 `app/java` 负责系统选文件、接收文件打开请求、私有书库及 Android PDF 渲染，`app/assets/ui` 包含阅读界面与格式处理。应用离线运行，进度和设置保存在手机本地。
 

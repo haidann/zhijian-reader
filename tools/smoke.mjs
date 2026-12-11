@@ -323,75 +323,156 @@ try {
     const catalog = await browser.newPage({ viewport:{ width:390, height:844 }, isMobile:true, hasTouch:true });
     const catalogErrors = [];
     const onlineRequests = [];
-    const savedChapter = { id:'4ce2c2f3-5cf5-35c9-9c09-08d932e71904', name:'远山漫画 · 第 1 话.cbz', format:'cbz', size:200 };
+    const catalogRequests = [];
+    const savedChapter = { id:'4ce2c2f3-5cf5-35c9-9c09-08d932e71904', name:'远山漫画 · 第 1 话.cbz',
+        format:'cbz', size:200, source:'copycopy' };
+    const secondId = 'f0f66efe-0044-3d6f-abd0-62e1d1b643f6';
+    const largePng = await catalog.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 620;
+        canvas.height = 2500;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#305080';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/png').split(',')[1];
+    });
+    const pageThree = Buffer.from(largePng, 'base64');
     catalog.on('pageerror', error => catalogErrors.push(error.message));
-    await catalog.addInitScript(book => {
+    await catalog.addInitScript(({ book, secondId }) => {
         localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off', encoding:'big5' }));
         let saved = [];
+        const tasks = new Map();
         window.closedOnline = [];
+        window.finishDownload = () => {
+            tasks.get(book.id).state = 'completed';
+            saved = [book];
+        };
         window.PaperAndroid = {
             books:() => JSON.stringify(saved),
             closeCatalog:session => window.closedOnline.push(session),
-            cancelCatalog:() => {},
-            downloadCatalog:id => {
-                window.paperCatalogDownload({ id, running:true, done:1, total:2 });
-                saved = [book];
-                window.paperCatalogDownload({ id, running:false, book });
+            catalogTasks:() => JSON.stringify([...tasks.values()]),
+            queueCatalog:(type, work, chapter, title, name) => {
+                const id = chapter === 'chapter-1' ? book.id : secondId;
+                tasks.set(id, { id, type, title, name, state:'queued' });
+                return true;
+            },
+            updateCatalogTask(id, command) {
+                if (command === 'forget') tasks.delete(id);
+                else tasks.get(id).state = command === 'cancel' ? 'cancelled' : 'queued';
+                return true;
             },
         };
-    }, savedChapter);
+    }, { book:savedChapter, secondId });
     await catalog.route('**/catalog/**', route => {
         const url = new URL(route.request().url());
+        catalogRequests.push(url.pathname + url.search);
         const manga = url.searchParams.get('type') === 'manga';
         const work = manga ? '远山漫画' : '远山小说';
         const action = url.pathname.split('/').at(-1);
         const data = {
             search:{ items:[{ id:'mountains', name:work }], next:-1 },
+            browse:{ items:[{ id:'mountains', name:work, cover:'https://s3.mangafunb.fun/fictional.png' }], next:-1 },
+            themes:{ items:[{ id:'adventure', name:'冒险' }], next:-1 },
+            rank:{ items:[{ id:'mountains', name:work, rank:3 }], next:-1 },
             detail:{ name:work, summary:'验收作品', groups:[{ id:'default', name:'正篇' }] },
             chapters:{ items:[{ id:'chapter-1', name:'第 1 章', bookId:manga ? savedChapter.id : 'test-novel' },
+                { id:'chapter-2', name:'第 2 章', bookId:secondId },
                 { id:'locked', name:'授权样本', locked:true }], next:-1 },
-            preview:manga ? { ...savedChapter, online:'manga-session', count:2 }
+            preview:manga ? { ...savedChapter, online:'manga-session', count:3 }
                 : { id:'test-novel', name:'远山小说.txt', format:'txt', online:'novel-session' },
         };
+        if (action === 'cover') return route.fulfill({ body:pageOne, contentType:'image/png' });
         return route.fulfill({ json:data[action] });
     });
     await catalog.route('**/online/**', route => {
         const path = new URL(route.request().url()).pathname;
         onlineRequests.push(path);
         if (path.endsWith('/text')) return route.fulfill({ body:'第一章 远山\n月光照着远山的石阶。', contentType:'text/plain; charset=utf-8' });
-        return route.fulfill({ body:path.endsWith('/0') ? pageOne : pageTwo, contentType:'image/png' });
+        return route.fulfill({ body:path.endsWith('/0') ? pageOne : path.endsWith('/1') ? pageTwo : pageThree, contentType:'image/png' });
     });
     await catalog.route('**/book/' + savedChapter.id + '/content', route => route.fulfill({ body:cbz }));
     await catalog.goto('http://127.0.0.1:' + server.address().port);
     assert.equal(onlineRequests.length, 0);
+    assert.equal(catalogRequests.length, 0);
+    await catalog.locator('[data-screen="home"]').click();
+    await catalog.getByRole('heading', { name:'最近更新' }).waitFor();
+    await catalog.getByRole('heading', { name:'人气推荐' }).waitFor();
+    await catalog.waitForFunction(() => document.querySelector('.feed-cover img')?.naturalWidth === 62);
+    await catalog.getByRole('button', { name:'人气推荐更多' }).click();
+    await catalog.locator('.catalog-entry').waitFor();
+    await catalog.locator('[data-screen="category"]').click();
+    await catalog.locator('#catalog-theme').selectOption('adventure');
+    await catalog.locator('#catalog-order').selectOption('popular');
+    await catalog.locator('.catalog-entry').waitFor();
+    assert.ok(catalogRequests.some(url => url.includes('sort=popular') && url.includes('theme=adventure')));
+    await catalog.locator('[data-screen="rank"]').click();
+    await catalog.getByRole('button', { name:'周榜', exact:true }).click();
+    await catalog.locator('#catalog-audience').selectOption('female');
+    await catalog.locator('.catalog-position').getByText('3').waitFor();
+    assert.ok(catalogRequests.some(url => url.includes('period=week') && url.includes('audience=female')));
+    await catalog.getByRole('button', { name:'轻小说', exact:true }).click();
+    await catalog.getByRole('button', { name:'人气榜', exact:true }).waitFor();
+    await catalog.getByRole('button', { name:'漫画', exact:true }).click();
+    await catalog.locator('[data-screen="library"]').click();
+    assert.equal(await catalog.locator('#import-files').isVisible(), true);
     await catalog.locator('#open-catalog').click();
     await catalog.locator('#catalog-keyword').fill('远山');
     await catalog.getByRole('button', { name:'搜索', exact:true }).click();
     await catalog.locator('.catalog-entry').filter({ hasText:'远山漫画' }).click();
-    await catalog.getByRole('button', { name:'在线阅读', exact:true }).click();
+    await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    const widthBeforeEnhancement = await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width);
+    await catalog.locator('#reader-upscale').click();
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img[data-enhanced]')?.naturalWidth === 124);
+    assert.equal(await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width), widthBeforeEnhancement);
+    assert.equal(onlineRequests.filter(path => path.endsWith('/0')).length, 1);
     await catalog.locator('#next').click();
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img[data-enhanced]')?.naturalWidth === 150);
+    async function comicMode(mode) {
+        await catalog.locator('#reader-settings').click();
+        await catalog.locator('[data-setting="comic"][data-value="' + mode + '"]').click();
+        await catalog.locator('[data-close="settings"]').click();
+    }
+    await comicMode('spread-rtl');
+    await catalog.waitForFunction(() => document.querySelectorAll('.comic-spread img[data-enhanced]').length === 2);
+    assert.ok(await catalog.locator('.comic-spread img').evaluateAll(images => images.some(image => image.naturalHeight >= 4094)));
+    await comicMode('scroll');
+    await catalog.waitForFunction(() => document.querySelector('.strip img[data-enhanced]'));
+    await catalog.locator('#reader-upscale').click();
+    await catalog.waitForFunction(() => document.querySelector('.strip img') && !document.querySelector('.strip img[data-enhanced]'));
+    await comicMode('single');
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
     await catalog.locator('#back').click();
     assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session']);
-    await catalog.getByRole('button', { name:'下载', exact:true }).click();
-    await catalog.getByText('下载完成，已加入书架。').waitFor();
+    await catalog.locator('#catalog-select').click();
+    await catalog.getByRole('checkbox', { name:'选择 第 1 章' }).check();
+    await catalog.getByRole('checkbox', { name:'选择 第 2 章' }).check();
+    await catalog.locator('#catalog-batch').click();
+    await catalog.locator('[data-screen="downloads"]').click();
+    assert.equal(await catalog.locator('.download-task').count(), 2);
+    await catalog.locator('.download-task').filter({ hasText:'第 2 章' }).getByRole('button', { name:'取消' }).click();
+    await catalog.locator('[data-download-filter="other"]').click();
+    await catalog.locator('.download-task').getByRole('button', { name:'重试' }).click();
+    await catalog.locator('[data-download-filter="pending"]').click();
+    assert.equal(await catalog.locator('.download-task').count(), 2);
+    await catalog.evaluate(() => window.finishDownload());
+    await catalog.locator('[data-download-filter="completed"]').click();
     const priorOnline = onlineRequests.length;
     await catalog.getByRole('button', { name:'离线阅读', exact:true }).click();
     await catalog.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 3');
     assert.equal(onlineRequests.length, priorOnline);
     await catalog.locator('#back').click();
-    await catalog.locator('#catalog-back').click();
+    await catalog.locator('[data-screen="home"]').click();
     await catalog.getByRole('button', { name:'轻小说', exact:true }).click();
-    await catalog.locator('.catalog-entry').filter({ hasText:'远山小说' }).click();
-    await catalog.getByRole('button', { name:'在线阅读', exact:true }).click();
+    await catalog.locator('.feed-card').filter({ hasText:'远山小说' }).first().click();
+    await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
     await catalog.locator('.novel').getByText('月光照着远山的石阶。').waitFor();
     await catalog.locator('#back').click();
     assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session', 'novel-session']);
     await catalog.getByText('需书源授权').waitFor();
     assert.deepEqual(catalogErrors, []);
     await catalog.close();
-    console.log('PASS online manga and novel flow, one-tap download, shared position and offline shelf');
+    console.log('PASS home, categories, ranks, online GPU upscaling in three modes, batch download controls and offline resume');
 
     const controls = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
     await controls.addInitScript(() => {

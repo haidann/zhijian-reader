@@ -37,7 +37,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
@@ -46,8 +45,8 @@ public final class MainActivity extends Activity {
     private static final int FOLDER = 12;
     private static final String RESTORE_VIEW = "pendingView";
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
-    private final ExecutorService downloads = Executors.newSingleThreadExecutor();
     private final CopyCatalog catalog = new CopyCatalog();
+    private CatalogDownloads downloads;
     private final PdfPages pdfPages = new PdfPages();
     private volatile WebView web;
     private FrameLayout surface;
@@ -63,7 +62,6 @@ public final class MainActivity extends Activity {
     private Intent activeView;
     private ImportBatch importBatch;
     private int nextBatchId;
-    private AtomicBoolean onlineDownload;
 
     private static final class ImportBatch {
         final int id;
@@ -86,6 +84,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         library = new Library(this);
+        downloads = CatalogDownloads.get(this);
         imports.execute(library::cleanInterruptedWrites);
         readingState = getSharedPreferences("reading_state", MODE_PRIVATE);
         readingLocations = new ReadingLocations(this);
@@ -144,7 +143,6 @@ public final class MainActivity extends Activity {
                 if (view != web) return true;
                 readerReady = false;
                 abandonImportBatch();
-                cancelCatalogDownload();
                 catalog.reset();
                 destroyWebView();
                 readerMode(false, false, false, false);
@@ -354,48 +352,6 @@ public final class MainActivity extends Activity {
         return new WebResourceResponse(data.mime, text ? "UTF-8" : null, 200, "OK", headers, new ByteArrayInputStream(data.bytes));
     }
 
-    private void startCatalogDownload(WebView owner, int request, String type, String work, String chapter,
-            String title, String name) {
-        if (web != owner || downloads.isShutdown()) return;
-        if (onlineDownload != null) {
-            catalogEvent(owner, request, false, 0, 0, null, "已有正在进行的下载。");
-            return;
-        }
-        AtomicBoolean cancelled = new AtomicBoolean();
-        onlineDownload = cancelled;
-        downloads.execute(() -> {
-            JSONObject book = null;
-            String error = null;
-            try {
-                CopyCatalog.Chapter entry = catalog.chapter(type, work, chapter, title, name);
-                book = library.saveOnline(entry, cancelled::get, (done, total) -> runOnUiThread(
-                        () -> catalogEvent(owner, request, true, done, total, null, "")));
-            } catch (Exception failure) {
-                error = cancelled.get() ? "已取消下载。" : fileError(failure);
-            }
-            JSONObject saved = book;
-            String message = error;
-            runOnUiThread(() -> {
-                if (onlineDownload == cancelled) onlineDownload = null;
-                catalogEvent(owner, request, false, 0, 0, saved, message);
-            });
-        });
-    }
-
-    private void catalogEvent(WebView owner, int request, boolean running, int done, int total, JSONObject book, String error) {
-        if (web != owner) return;
-        try {
-            JSONObject event = new JSONObject().put("id", request).put("running", running)
-                    .put("done", done).put("total", total).put("book", book == null ? JSONObject.NULL : book)
-                    .put("error", error == null ? "" : error);
-            owner.evaluateJavascript("window.paperCatalogDownload?.(" + jsJson(event) + ")", null);
-        } catch (org.json.JSONException impossible) { throw new AssertionError(impossible); }
-    }
-
-    private void cancelCatalogDownload() {
-        if (onlineDownload != null) onlineDownload.set(true);
-    }
-
     private WebResourceResponse pdfResource(File file, String selector) throws IOException {
         if ("count".equals(selector)) {
             byte[] bytes = Integer.toString(pdfPages.count(file)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -589,8 +545,6 @@ public final class MainActivity extends Activity {
         library.stopImports();
         imports.execute(library::cancelTransfers);
         imports.shutdown();
-        cancelCatalogDownload();
-        downloads.shutdown();
         catalog.reset();
         destroyWebView();
         pdfPages.close();
@@ -620,11 +574,14 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean deleteBook(String id) { return library.remove(id); }
         @JavascriptInterface public void selectFiles() { runOnUiThread(() -> { if (web == owner) choose(false); }); }
-        @JavascriptInterface public void downloadCatalog(int request, String type, String work, String chapter,
+        @JavascriptInterface public boolean queueCatalog(String type, String work, String chapter,
                 String title, String name) {
-            runOnUiThread(() -> startCatalogDownload(owner, request, type, work, chapter, title, name));
+            return web == owner && downloads.enqueue(type, work, chapter, title, name);
         }
-        @JavascriptInterface public void cancelCatalog() { runOnUiThread(() -> { if (web == owner) cancelCatalogDownload(); }); }
+        @JavascriptInterface public String catalogTasks() { return downloads.snapshot(); }
+        @JavascriptInterface public boolean updateCatalogTask(String id, String action) {
+            return web == owner && downloads.change(id, action);
+        }
         @JavascriptInterface public void closeCatalog(String session) { if (web == owner) catalog.close(session); }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
         @JavascriptInterface public void cancelImport(int id) {

@@ -272,12 +272,7 @@ function displayShelf() {
         more.type = 'button';
         more.className = 'quiet book-more';
         more.setAttribute('aria-label', '移除《' + title + '》');
-        more.addEventListener('click', () => {
-            pendingRemoval = item;
-            element('remove-name').textContent = '《' + title + '》';
-            element('remove-book').returnValue = '';
-            openDialog('remove-book');
-        });
+        more.addEventListener('click', () => requestRemoval(item));
         row.append(open, more);
         fragment.append(row);
     }
@@ -286,6 +281,15 @@ function displayShelf() {
     element('empty-title').textContent = items.length ? '没有匹配的书籍' : '书架空着';
     element('empty-description').textContent = items.length ? '换个书名或查看全部藏书。' : '导入手机里的小说或漫画，随时离线阅读。';
     element('sample-book').hidden = items.length !== 0;
+}
+
+function requestRemoval(item) {
+    pendingRemoval = item;
+    element('remove-name').textContent = '《' + bookTitle(item) + '》';
+    element('remove-detail').textContent = item.source === 'copycopy'
+        ? '本地下载文件和这本书的阅读记录会被移除。' : '手机中的原文件会保留。';
+    element('remove-book').returnValue = '';
+    openDialog('remove-book');
 }
 
 async function getSource(item) {
@@ -306,9 +310,10 @@ async function openBook(item) {
     element('back').setAttribute('aria-label', item.fromCatalog ? '返回书源目录' : '返回书架');
     syncReaderMode();
     document.body.classList.add('reader-open');
-    element('library').hidden = true;
+    catalogUI.suspend();
     element('reader').hidden = false;
     applyAppearance();
+    updateUpscaleControl();
     element('reader').classList.remove('controls-hidden');
     element('reader').classList.toggle('comic-reader', !isShelfNovel(item));
     element('seek-preview').hidden = true;
@@ -331,10 +336,10 @@ function backToShelf() {
     element('reader').classList.remove('comic-reader', 'controls-hidden');
     syncReaderMode();
     element('reader').hidden = true;
-    element('library').hidden = false;
+    if (fromCatalog) catalogUI.resume();
+    else catalogUI.go('library');
     applyAppearance();
     displayShelf();
-    if (fromCatalog) showCatalog();
     return true;
 }
 
@@ -344,7 +349,7 @@ function back() {
         dialog.close();
         return true;
     }
-    return backToShelf();
+    return backToShelf() || catalogUI.back();
 }
 window.paperBack = back;
 
@@ -381,6 +386,7 @@ function applySettings() {
     root.style.setProperty('--leading', prefs.leading);
     root.style.setProperty('--comic-dim', prefs.comicDim / 100);
     applyAppearance();
+    updateUpscaleControl();
     const settings = element('settings');
     settings.classList.toggle('bottom-sheet', Boolean(active));
     element('settings-title').textContent = active ? '阅读设置' : '设置';
@@ -408,6 +414,12 @@ function applySettings() {
     element('line-spacing').nextElementSibling.textContent = prefs.leading.toFixed(1);
     element('comic-dim').value = prefs.comicDim;
     element('comic-dim').nextElementSibling.textContent = prefs.comicDim + '%';
+}
+
+function updateUpscaleControl() {
+    const button = element('reader-upscale');
+    button.hidden = !active?.online || NOVELS.has(active.format);
+    button.setAttribute('aria-pressed', String(prefs.upscale === 'anime4k'));
 }
 
 function updateSetting(key, value, position) {
@@ -743,6 +755,7 @@ element('remove-book').addEventListener('close', event => {
     refreshLocalLibrary();
     saveLocations();
     displayShelf();
+    if (item.source === 'copycopy') catalogUI.downloads.forget(item.id);
 });
 element('search').oninput = () => {
     clearTimeout(searchTimer);
@@ -903,8 +916,12 @@ document.addEventListener('keydown', event => {
     }
 });
 
-const showCatalog = onlineCatalog(bridge, {
+element('reader-upscale').onclick = () => updateSetting('upscale', prefs.upscale === 'anime4k' ? 'off' : 'anime4k');
+
+const catalogUI = onlineCatalog(bridge, {
     openBook,
+    books:() => localItems,
+    removeBook:requestRemoval,
     lookup:id => localItems.find(item => item.id === id && !item.damaged),
     refreshLibrary:window.paperLibraryResumed,
     toast,
@@ -912,4 +929,5 @@ const showCatalog = onlineCatalog(bridge, {
 applySettings();
 refreshLocalLibrary();
 displayShelf();
+catalogUI.downloads.sync();
 bridge?.readyForFiles?.();

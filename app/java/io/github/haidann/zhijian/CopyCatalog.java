@@ -77,6 +77,32 @@ final class CopyCatalog {
             return list(api(manga, path, "q", keyword, "limit", "" + LIMIT, "offset", "" + offset,
                     "free_type", "1", "_update", "true"), "path_word", true, offset);
         }
+        if ("browse".equals(route)) {
+            String by = request.getQueryParameter("sort");
+            String order = "popular".equals(by) ? "-popular" : "-datetime_updated";
+            String theme = request.getQueryParameter("theme");
+            String[] params = theme == null || theme.isEmpty()
+                    ? new String[]{"ordering", order, "limit", "" + LIMIT, "offset", "" + offset, "free_type", "1"}
+                    : new String[]{"ordering", order, "limit", "" + LIMIT, "offset", "" + offset,
+                            "free_type", "1", "theme", token(theme)};
+            return list(api(manga, manga ? "/api/v3/comics" : "/api/v3/books", params), "path_word", true, offset);
+        }
+        if ("themes".equals(route)) {
+            return list(api(manga, manga ? "/api/v3/theme/comic/count" : "/api/v3/theme/book/count",
+                    "free_type", "1", "limit", "200", "offset", "0"), "path_word", false, 0);
+        }
+        if ("rank".equals(route)) {
+            if (!manga) {
+                String order = "latest".equals(request.getQueryParameter("period")) ? "-datetime_updated" : "-popular";
+                return list(api(false, "/api/v3/books", "ordering", order, "limit", "" + LIMIT, "offset", "" + offset),
+                        "path_word", true, offset);
+            }
+            String period = request.getQueryParameter("period");
+            if (period == null || !period.matches("day|week|month|total")) throw new IOException("请选择榜单周期。");
+            String audience = "female".equals(request.getQueryParameter("audience")) ? "female" : "male";
+            return list(api(true, "/api/v3/ranks", "type", "1", "date_type", period,
+                    "audience_type", audience, "limit", "" + LIMIT, "offset", "" + offset), "path_word", true, offset);
+        }
 
         String work = token(request.getQueryParameter("work"));
         if ("detail".equals(route)) {
@@ -220,10 +246,13 @@ final class CopyCatalog {
         for (int i = 0; i < data.length() && i < 300; i++) {
             JSONObject item = data.optJSONObject(i);
             if (item == null) continue;
+            int rank = item.optInt("sort", -1);
+            if (works && item.optJSONObject("comic") != null) item = item.getJSONObject("comic");
             String id = item.optString(key);
             if (!validToken(id)) continue;
             JSONObject entry = new JSONObject().put("id", id).put("name", label(item.optString("name"), id, 120));
             if (works) {
+                if (rank > 0) entry.put("rank", rank);
                 String cover = item.optString("cover");
                 try { entry.put("cover", verifiedCdn(cover).toExternalForm()); }
                 catch (IOException ignored) {}
@@ -327,7 +356,7 @@ final class CopyCatalog {
         if (cancelled.getAsBoolean()) throw new IOException("已取消下载。");
     }
 
-    private static boolean validToken(String value) { return value != null && value.matches("[A-Za-z0-9_-]{1,128}"); }
+    static boolean validToken(String value) { return value != null && value.matches("[A-Za-z0-9_-]{1,128}"); }
     private static String token(String value) throws IOException {
         if (!validToken(value)) throw new IOException("书源条目无效。");
         return value;

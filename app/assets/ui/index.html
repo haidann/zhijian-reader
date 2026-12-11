@@ -66,6 +66,7 @@
             <button id="back" class="quiet back" type="button" aria-label="返回书架">‹</button>
             <div class="reader-heading"><h2 id="reader-title"></h2><p id="reader-chapter"></p></div>
             <button id="exit-spread" class="quiet" type="button" hidden>退出双页</button>
+            <button id="reader-upscale" class="quiet" type="button" aria-label="在线漫画轻量超分" aria-pressed="false" hidden>超分</button>
             <button id="toc" class="quiet" type="button">目录</button>
             <button id="reader-settings" class="quiet" type="button">设置</button>
         </header>
@@ -90,37 +91,72 @@
         </footer>
     </section>
 
-    <dialog id="catalog" aria-labelledby="catalog-title">
+    <main id="catalog" aria-labelledby="catalog-title" hidden>
         <header class="catalog-header">
-            <button class="quiet back" id="catalog-back" type="button" aria-label="返回搜索结果" hidden>‹</button>
+            <button class="quiet back" id="catalog-back" type="button" aria-label="返回上一层" hidden>‹</button>
             <h2 id="catalog-title">在线书源</h2>
-            <button class="quiet" data-close="catalog" type="button" autofocus>关闭</button>
         </header>
-        <div id="catalog-search-view">
+        <div class="catalog-content">
+        <div id="catalog-browse">
             <div class="segmented catalog-types" role="group" aria-label="书源类型">
                 <button type="button" data-catalog-type="manga" aria-pressed="true">漫画</button>
                 <button type="button" data-catalog-type="novel" aria-pressed="false">轻小说</button>
             </div>
-            <form id="catalog-search" class="catalog-search">
+            <form id="catalog-search" class="catalog-search" hidden>
                 <label class="search"><span aria-hidden="true">⌕</span><input id="catalog-keyword" type="search"
                     placeholder="搜索书名或关键词" aria-label="搜索在线书源" maxlength="70" required></label>
                 <button type="submit" class="primary">搜索</button>
             </form>
+            <div id="catalog-filters" class="catalog-filters" hidden>
+                <label>题材 <select id="catalog-theme" aria-label="题材"><option value="">全部题材</option></select></label>
+                <label>排序 <select id="catalog-order" aria-label="分类排序">
+                    <option value="latest">最近更新</option><option value="popular">人气最高</option>
+                </select></label>
+            </div>
+            <div id="catalog-rank" class="catalog-filters" hidden>
+                <div id="catalog-periods" class="segmented" role="group" aria-label="榜单周期"></div>
+                <label id="catalog-audience-label">频道 <select id="catalog-audience" aria-label="榜单频道">
+                    <option value="male">男频</option><option value="female">女频</option>
+                </select></label>
+            </div>
         </div>
         <section id="catalog-work" hidden aria-label="作品目录">
             <h3 id="catalog-work-title"></h3>
             <p id="catalog-summary" class="muted"></p>
             <label id="catalog-group-label">章节分组 <select id="catalog-group"></select></label>
+            <div id="catalog-selection" class="catalog-selection" hidden>
+                <button id="catalog-select" class="quiet" type="button" aria-pressed="false">多选</button>
+                <button id="catalog-batch" class="primary" type="button" hidden>下载所选</button>
+            </div>
         </section>
         <p id="catalog-status" class="catalog-status muted" role="status"></p>
+        <div id="catalog-home" hidden></div>
         <ul id="catalog-list" class="catalog-list"></ul>
         <button id="catalog-more" class="secondary" type="button" hidden>加载更多</button>
-        <div id="catalog-download" class="catalog-download" hidden>
-            <p id="catalog-download-status" role="status"></p>
-            <progress id="catalog-download-progress" aria-label="下载进度"></progress>
-            <button id="catalog-cancel" class="quiet" type="button">取消下载</button>
         </div>
-    </dialog>
+    </main>
+
+    <main id="downloads" aria-labelledby="downloads-title" hidden>
+        <header class="catalog-header"><h2 id="downloads-title">下载管理</h2></header>
+        <div class="catalog-content">
+            <p id="downloads-summary" class="muted" role="status"></p>
+            <div class="segmented" role="group" aria-label="下载筛选">
+                <button type="button" data-download-filter="all" aria-pressed="true">全部</button>
+                <button type="button" data-download-filter="pending" aria-pressed="false">进行中</button>
+                <button type="button" data-download-filter="completed" aria-pressed="false">已完成</button>
+                <button type="button" data-download-filter="other" aria-pressed="false">失败／取消</button>
+            </div>
+            <ul id="download-list" class="catalog-list"></ul>
+        </div>
+    </main>
+
+    <nav id="paper-navigation" aria-label="应用导航" hidden>
+        <button type="button" data-screen="home">首页</button>
+        <button type="button" data-screen="category">分类</button>
+        <button type="button" data-screen="rank">排行</button>
+        <button type="button" data-screen="library" aria-current="page">书架</button>
+        <button type="button" data-screen="downloads">下载<span id="downloads-count" hidden></span></button>
+    </nav>
 
     <dialog id="settings" aria-labelledby="settings-title">
         <div class="dialog-heading"><h2 id="settings-title">设置</h2><button class="quiet" data-close="settings" type="button" autofocus>完成</button></div>
@@ -187,7 +223,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.13</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.14</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">
@@ -209,7 +245,7 @@
         <form method="dialog">
             <div class="dialog-heading"><h2>从书架移除</h2></div>
             <p id="remove-name"></p>
-            <p class="muted">手机中的原文件会保留。</p>
+            <p id="remove-detail" class="muted">手机中的原文件会保留。</p>
             <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" value="remove">移除</button></div>
         </form>
     </dialog>

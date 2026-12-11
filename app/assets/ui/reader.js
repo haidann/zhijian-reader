@@ -22,6 +22,7 @@ export class Reader {
         this.onUpscaleUnavailable = onUpscaleUnavailable;
         this.session = 0;
         this.draw = 0;
+        this.enhancementId = 0;
         this.index = 0;
         this.ratio = 0;
         this.prefs = {};
@@ -212,6 +213,7 @@ export class Reader {
     }
 
     releaseCaches() {
+        this.enhancementId++;
         this.stopEnhancement?.();
         if (this.engine && !this.isNovel && !this.isStrip && !this.busy && this.displayedPage !== null) {
             this.keepPagedImages(this.isSpread ? [this.displayedPage, this.lastVisiblePage] : [this.displayedPage]);
@@ -689,8 +691,17 @@ export class Reader {
     }
 
     async enhancePage(image, renderId, nextImage) {
-        if (this.stopEnhancement || image.naturalWidth * image.naturalHeight > 2400000
-                || Math.max(image.naturalWidth, image.naturalHeight) > 2048) return;
+        if (this.stopEnhancement) return;
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        const scale = Math.min(1, 2048 / Math.max(width, height), Math.sqrt(2400000 / (width * height)));
+        // 2x must still give a useful increase over the source for an oversized page.
+        if (!width || !height || scale <= .6) {
+            if (nextImage) this.enhancePage(nextImage, renderId);
+            return;
+        }
+        const resized = scale < 1 ? { width:Math.floor(width * scale), height:Math.floor(height * scale) } : null;
+        const enhancement = ++this.enhancementId;
         let worker;
         let workerURL;
         let timer;
@@ -722,10 +733,11 @@ export class Reader {
                     this.onUpscaleUnavailable?.();
                 }
                 const canEnhance = () => this.prefs.upscale === 'anime4k' && this.draw === renderId
+                    && this.enhancementId === enhancement
                     && image.isConnected && this.zoom <= 1.02;
                 if (!event.data.image || !canEnhance()) return;
                 const stripEntry = this.stripImages.get(Number(image.parentElement.dataset.page));
-                const extraBytes = event.data.image.size + 16 * image.naturalWidth * image.naturalHeight;
+                const extraBytes = event.data.image.size + 16 * (resized?.width ?? width) * (resized?.height ?? height);
                 if (stripEntry && this.stripBytes + extraBytes > STRIP_BYTES) return;
                 const url = URL.createObjectURL(event.data.image);
                 if (stripEntry) {
@@ -741,6 +753,7 @@ export class Reader {
                     if (!canEnhance()) throw new Error('Page superseded');
                     if (!stripEntry) image.style.setProperty('--base-image-width', image.naturalWidth + 'px');
                     image.src = url;
+                    image.dataset.enhanced = 'true';
                     if (!stripEntry) {
                         if (this.isSpread) this.spreadEnhancedURLs.push(url);
                         else this.upscaledURL = url;
@@ -757,7 +770,7 @@ export class Reader {
                 }
             };
             worker.onerror = stop;
-            worker.postMessage(source);
+            worker.postMessage({ source, resized });
         } catch (error) {
             stop();
             console.warn('Image enhancement unavailable', error);
@@ -950,11 +963,13 @@ export class Reader {
             return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
         if (this.engine && !this.isNovel && previous.upscale !== next.upscale) {
+            this.enhancementId++;
             this.stopEnhancement?.();
             if (this.isStrip) {
                 for (const entry of this.stripImages.values()) {
                     if (!entry.enhancedURL) continue;
                     entry.figure.firstElementChild.src = entry.url;
+                    delete entry.figure.firstElementChild.dataset.enhanced;
                     URL.revokeObjectURL(entry.enhancedURL);
                     entry.enhancedURL = null;
                     entry.bytes -= entry.enhancedBytes;
