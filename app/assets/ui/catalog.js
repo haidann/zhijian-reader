@@ -50,6 +50,7 @@ export function onlineCatalog(bridge, callbacks) {
     let term = '';
     let work;
     let lastChapter;
+    let needsDirectory = false;
     let previous;
     let works = [];
     let chapters = [];
@@ -392,13 +393,20 @@ export function onlineCatalog(bridge, callbacks) {
         byId('catalog-group-label').hidden = true;
         renderChapters();
         reveal(1);
-        load(signal => query('detail', { work:item.id }, signal), data => {
+        needsDirectory = Boolean(resume && lastChapter);
+        if (needsDirectory) continueChapter();
+        else loadDirectory();
+    }
+
+    function loadDirectory() {
+        needsDirectory = false;
+        load(signal => query('detail', { work:work.id }, signal), data => {
             work.name = data.name || work.name;
             byId('catalog-work-title').textContent = work.name;
             byId('catalog-summary').textContent = data.summary || '';
             group.replaceChildren(...data.groups.map(option => new Option(option.name, option.id)));
             byId('catalog-group-label').hidden = data.groups.length < 2;
-            loadChapters(0, resume && Boolean(lastChapter));
+            loadChapters();
         }, '正在加载作品…');
     }
 
@@ -445,7 +453,7 @@ export function onlineCatalog(bridge, callbacks) {
         more.hidden = nextChapters < 0;
     }
 
-    function loadChapters(offset = 0, resume = false) {
+    function loadChapters(offset = 0) {
         if (!offset) {
             chapters = [];
             selected.clear();
@@ -457,7 +465,6 @@ export function onlineCatalog(bridge, callbacks) {
             nextChapters = data.next;
             renderChapters();
             message(chapters.length ? '' : '这个分组没有可用内容。');
-            if (resume) continueChapter();
         }, '正在加载目录…');
     }
 
@@ -545,7 +552,12 @@ export function onlineCatalog(bridge, callbacks) {
             suspended = false;
             pane();
             if (screen === 'downloads') downloads.open();
-            else if (mode === 'work') { message(''); renderChapters(); refreshSaved(); }
+            else if (mode === 'work') {
+                message('');
+                renderChapters();
+                refreshSaved();
+                if (needsDirectory) loadDirectory();
+            }
         },
     };
 }

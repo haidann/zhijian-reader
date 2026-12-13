@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$BuildTools,
     [string]$SigningKey,
     [string]$KeyAlias = 'zhijian',
-    [string]$Output = 'build/zhijian-0.2.17.apk'
+    [string]$Output = 'build/zhijian-0.2.18.apk'
 )
 $ErrorActionPreference = 'Stop'
 $AndroidJar = (Resolve-Path -LiteralPath $AndroidJar).Path

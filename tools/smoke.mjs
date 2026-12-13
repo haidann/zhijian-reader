@@ -508,6 +508,9 @@ try {
     assert.equal(await catalog.locator('#save-work').getAttribute('aria-pressed'), 'true');
     await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    await catalog.waitForFunction(() => performance.getEntriesByType('resource')
+        .some(entry => entry.name.endsWith('/online/manga-session/2')));
+    assert.equal(onlineRequests.filter(path => path.endsWith('/2')).length, 1);
     await checkMenuTap(catalog);
     const widthBeforeEnhancement = await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width);
     await catalog.evaluate(() => { window.savedCanvas = window.OffscreenCanvas; window.OffscreenCanvas = undefined; });
@@ -544,6 +547,17 @@ try {
     await comicMode('scroll');
     await catalog.waitForFunction(() => document.querySelector('.strip img[data-enhanced]'));
     await checkMenuTap(catalog);
+    const stripTouch = await catalog.context().newCDPSession(catalog);
+    const pinchStrip = async (from, to) => {
+        const touches = radius => [{ x:195-radius, y:390, id:1 }, { x:195+radius, y:460, id:2 }];
+        await stripTouch.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:touches(from) });
+        await stripTouch.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:touches(to) });
+        await stripTouch.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+    };
+    await pinchStrip(40, 120);
+    await catalog.waitForFunction(() => document.querySelector('.strip').clientWidth > innerWidth * 2);
+    await pinchStrip(120, 40);
+    await catalog.waitForFunction(() => document.querySelector('.strip').clientWidth === innerWidth);
     await catalog.locator('#reader-upscale').click();
     await catalog.waitForFunction(() => document.querySelector('.strip img') && !document.querySelector('.strip img[data-enhanced]'));
     await comicMode('single');
@@ -577,7 +591,7 @@ try {
     await catalog.locator('[data-screen="library"]').click();
     await catalog.locator('[data-category="online"]').click();
     assert.equal(await catalog.locator('.book-row').count(), 1);
-    await catalog.locator('#resume-reading button').click();
+    await catalog.locator('#resume-reading .resume-label').click();
     await catalog.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 3');
     assert.equal(onlineRequests.length, priorOnline);
     await catalog.locator('#back').click();
@@ -816,7 +830,7 @@ try {
     await offsetIs(right.width);
     await interaction.emulateMedia({ reducedMotion:'reduce' });
     await interaction.evaluate(() => window.paperBack());
-    await interaction.locator('#resume-reading button').click();
+    await interaction.locator('#resume-reading .resume-label').click();
     await offsetIs(right.width);
 
     await interaction.waitForFunction(() => document.querySelector('#reader').classList.contains('controls-hidden'));
@@ -871,13 +885,15 @@ try {
     await interaction.locator('[data-close="contents"]').click();
     await interaction.locator('#back').click();
     assert.match(await interaction.locator('#resume-reading').textContent(), /正在阅读.*庭院长篇.*继续阅读/);
+    await interaction.locator('#shelf-layout').click();
     await interaction.locator('button[data-view=grid]').click();
     await interaction.locator('#shelf-order').selectOption('title');
+    await interaction.locator('[data-close="shelf-options"]').click();
     assert.equal(await interaction.locator('#books').getAttribute('data-view'), 'grid');
     await interaction.locator('.book-row').filter({ hasText:'彩页漫画' }).locator('.book-cover img').waitFor();
     await interaction.locator('.book-row').filter({ hasText:'舊版帶封面' }).locator('.book-cover img').waitFor();
     await interaction.screenshot({ path:resolve(fixtures, 'qa-ui-shelf.png') });
-    await interaction.locator('#resume-reading button').click();
+    await interaction.locator('#resume-reading .resume-label').click();
     await interaction.waitForFunction(() => document.querySelector('#reader-chapter').textContent.includes('第 34 章'));
     assert.deepEqual(interactionErrors, []);
     await interaction.close();

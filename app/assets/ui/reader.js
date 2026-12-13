@@ -179,7 +179,7 @@ export class Reader {
         const engine = this.engine;
         const width = surface.clientWidth * (window.devicePixelRatio || 1);
         const maxWidth = strip ? clamp(width, 480, 1800) : clamp(width * 2, 800, 3000);
-        const pending = this.comicQueue.then(async () => {
+        const prepare = async () => {
             if (!current()) throw new Error('Page superseded');
             const source = await engine.load(index);
             if (!current()) throw new Error('Page superseded');
@@ -188,7 +188,10 @@ export class Reader {
             });
             if (!current()) throw new Error('Page superseded');
             return { url:URL.createObjectURL(blob), bytes };
-        });
+        };
+        // Online pages are independent. Keep archive decoders on their serial queue.
+        if (this.item.online) return Promise.resolve().then(prepare);
+        const pending = this.comicQueue.then(prepare);
         this.comicQueue = pending.catch(() => {});
         return pending;
     }
@@ -701,8 +704,11 @@ export class Reader {
         this.displayedPage = index;
         surface.scrollTo(0, 0);
         const following = index + indexes.length;
-        this.keepPagedImages([...indexes, following]);
-        if (following < this.count) this.image(following).catch(() => {});
+        const ahead = this.item.online ? 3 : 1;
+        const upcoming = [];
+        for (let page = following; page < Math.min(this.count, following + ahead); page++) upcoming.push(page);
+        this.keepPagedImages([...indexes, ...upcoming]);
+        for (const page of upcoming) this.image(page).catch(() => {});
         if (this.prefs.upscale === 'anime4k')
             this.enhancePage(images[0], renderId, images[1]);
     }
@@ -1012,9 +1018,17 @@ export class Reader {
     readingGestures() {
         let point = null;
         let pinch = null;
+        let nativePinch = null;
         let viewport;
         const comicPage = () => this.item && !this.isNovel && !this.isStrip && surface.querySelector('.comic-page img');
         const zoomAnchor = (x, y) => {
+            if (this.isStrip && this.stripFrames?.length) {
+                const frame = surface.firstElementChild;
+                const image = this.stripFrames[this.stripIndex(surface.scrollTop + y)];
+                const rect = image.getBoundingClientRect();
+                return { frame, image, strip:true, x:(x - rect.left) / Math.max(1, rect.width),
+                    y:(y - rect.top) / Math.max(1, rect.height) };
+            }
             const frame = comicPage()?.closest('.comic-page');
             if (!frame) return null;
             const images = Array.from(frame.querySelectorAll('img'));
@@ -1029,8 +1043,11 @@ export class Reader {
         const zoomTo = (value, clientX, clientY, anchor) => {
             if (!anchor?.frame.isConnected || anchor.frame !== surface.firstElementChild) return;
             const { frame, image, x, y } = anchor;
-            this.zoom = value <= 1.02 ? 1 : clamp(value, 1, 3.6);
-            if (this.zoom === 1) {
+            this.zoom = value <= 1.04 ? 1 : clamp(value, 1, 3.6);
+            if (anchor.strip) {
+                frame.style.width = (this.zoom * 100) + '%';
+                this.updateStripEnd();
+            } else if (this.zoom === 1) {
                 frame.classList.remove('zoomed');
                 this.zoomBase = null;
             } else {
@@ -1052,11 +1069,27 @@ export class Reader {
             const after = image.getBoundingClientRect();
             surface.scrollLeft += after.left + x * after.width - clientX;
             surface.scrollTop += after.top + y * after.height - clientY;
+            if (anchor.strip) this.updateStrip();
         };
         const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
         const center = touches => [(touches[0].clientX + touches[1].clientX) / 2, (touches[0].clientY + touches[1].clientY) / 2];
         this.toggleComicZoom = (x, y) => {
             zoomTo(this.zoom > 1.02 ? 1 : 1.75, x, y, zoomAnchor(x, y));
+        };
+        window.paperPinch = (phase, u, v, scale) => {
+            if (phase === 'end' || !this.engine || this.isNovel || document.querySelector('dialog[open]')) {
+                nativePinch = null;
+                return;
+            }
+            const x = u * surface.clientWidth;
+            const y = v * surface.clientHeight;
+            if (phase === 'start') {
+                this.suppressTap = true;
+                point = pinch = null;
+                nativePinch = { zoom:this.zoom, anchor:zoomAnchor(x, y) };
+            } else if (nativePinch) {
+                zoomTo(nativePinch.zoom * scale, x, y, nativePinch.anchor);
+            }
         };
         this.resizeComicZoom = () => {
             const width = surface.clientWidth;
@@ -1082,15 +1115,18 @@ export class Reader {
                     this.draggingColumn = false;
                     this.scheduleSettle();
                 }
-                if (comicPage()) pinch = { distance:distance(event.touches), zoom:this.zoom, anchor:zoomAnchor(...center(event.touches)) };
+                if (comicPage() || this.isStrip) {
+                    if (event.cancelable) event.preventDefault();
+                    pinch = { distance:distance(event.touches), zoom:this.zoom, anchor:zoomAnchor(...center(event.touches)) };
+                }
             } else if (event.touches.length === 1 && (this.isNovel || comicPage() && this.zoom <= 1.02)) {
                 point = { x:event.touches[0].clientX, y:event.touches[0].clientY, session:this.session,
                     offset:this.pageOffset() };
             }
-        }, { passive:true });
+        }, { passive:false });
         surface.addEventListener('touchmove', event => {
-            if (pinch && event.touches.length === 2 && comicPage() && event.cancelable) {
-                event.preventDefault();
+            if (pinch && event.touches.length === 2) {
+                if (event.cancelable) event.preventDefault();
                 zoomTo(pinch.zoom * distance(event.touches) / Math.max(1, pinch.distance), ...center(event.touches), pinch.anchor);
                 return;
             }

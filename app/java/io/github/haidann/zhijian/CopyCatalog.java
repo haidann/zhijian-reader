@@ -9,6 +9,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
@@ -16,6 +17,8 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -36,6 +39,7 @@ final class CopyCatalog {
     private static final int MAX_TEXT = 16 * 1024 * 1024;
     private static final BooleanSupplier CONTINUE = () -> false;
     private final Map<String, Chapter> sessions = new LinkedHashMap<>();
+    private File imageCache;
     private final LruCache<String, Data> covers = new LruCache<String, Data>(10 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Data data) { return data.bytes.length; }
     };
@@ -207,12 +211,68 @@ final class CopyCatalog {
         URL endpoint = verifiedCdn(url);
         Data cached = covers.get(url);
         if (cached != null) return cached;
-        Data result = imageData(request(endpoint, false, 2 * 1024 * 1024, CONTINUE));
+        Data result = cachedImage(endpoint, 2 * 1024 * 1024, CONTINUE);
         covers.put(url, result);
         return result;
     }
 
     void releaseCovers() { covers.evictAll(); }
+
+    void setCacheDirectory(File directory) {
+        imageCache = new File(directory, "reader-images");
+    }
+
+    Data page(Chapter chapter, int index, BooleanSupplier cancelled) throws IOException {
+        if (index < 0 || index >= chapter.pages.size()) throw new IOException("没有这一页。");
+        return cachedImage(verifiedCdn(chapter.pages.get(index)), MAX_IMAGE, cancelled);
+    }
+
+    private Data cachedImage(URL url, int max, BooleanSupplier cancelled) throws IOException {
+        checkCancelled(cancelled);
+        String key = UUID.nameUUIDFromBytes(url.toExternalForm().getBytes(StandardCharsets.UTF_8)).toString();
+        File file = new File(imageCache, key);
+        long size = file.length();
+        if (size > 0 && size <= max && System.currentTimeMillis() - file.lastModified() < 86400000L) {
+            try {
+                return imageData(Files.readAllBytes(file.toPath()));
+            } catch (IOException ignored) {
+                // A missing or damaged cache entry can be fetched again.
+            }
+        }
+        Data result = imageData(request(url, false, max, cancelled));
+        if (result.bytes.length <= 4 * 1024 * 1024) saveImage(file, result.bytes);
+        return result;
+    }
+
+    private synchronized void saveImage(File target, byte[] bytes) {
+        if (!imageCache.isDirectory() && !imageCache.mkdirs()) return;
+        File temp = null;
+        try {
+            temp = File.createTempFile("img", ".tmp", imageCache);
+            Files.write(temp.toPath(), bytes);
+            if (!temp.renameTo(target)) return;
+            File[] files = imageCache.listFiles();
+            if (files == null) return;
+            long total = 0;
+            for (File file : files) total += file.length();
+            long limit = 96L * 1024 * 1024;
+            if (total <= limit && files.length <= 768) return;
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+            int count = files.length;
+            for (File file : files) {
+                if (total <= limit && count <= 768) break;
+                long length = file.length();
+                if (file.delete()) {
+                    total -= length;
+                    count--;
+                }
+            }
+        } catch (IOException ignored) {
+            // Low storage must not prevent display of a successfully fetched image.
+        } finally {
+            if (temp != null) temp.delete();
+        }
+    }
 
     private static Data imageData(byte[] bytes) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();

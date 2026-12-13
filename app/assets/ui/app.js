@@ -215,17 +215,6 @@ function openShelfItem(item, resume = false) {
     catalogUI.openSaved(item, resume);
 }
 const byTitle = new Intl.Collator('zh-Hans', { numeric:true, sensitivity:'base' });
-const addedDate = new Intl.DateTimeFormat('zh-CN', { year:'numeric', month:'short', day:'numeric' });
-const shortAddedDate = new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric' });
-
-function readingLabel(item, compact = false) {
-    const record = shelfRecord(item);
-    if (item.catalogId) return item.lastChapter?.name || '未读';
-    if (Number.isFinite(record?.fraction)) return '已读 ' + Math.floor(record.fraction * 100) + '%';
-    if (record?.position) return '读到第 ' + (record.position.index + 1) + (isShelfNovel(item) ? ' 节' : ' 页');
-    if (!(item.added > 0)) return '';
-    return compact ? shortAddedDate.format(item.added) : addedDate.format(item.added) + ' 导入';
-}
 
 function bookCover(item) {
     const title = shelfTitle(item).trim();
@@ -273,25 +262,31 @@ function displayResume(books) {
     }, null);
     container.hidden = !last || Boolean(element('search').value.trim());
     if (container.hidden) return;
-    const card = document.createElement('button');
+    const card = document.createElement('div');
     card.className = 'resume-card';
-    card.type = 'button';
     const copy = document.createElement('span');
     copy.className = 'resume-copy';
     const title = nodeWithText('span', shelfTitle(last));
     title.className = 'resume-title';
-    copy.append(title, nodeWithText('small', (isShelfNovel(last) ? '小说' : '漫画') + ' · ' + readingLabel(last)));
-    const fraction = shelfRecord(last).fraction;
-    if (Number.isFinite(fraction)) {
-        const progress = document.createElement('progress');
-        progress.max = 1;
-        progress.value = fraction;
-        progress.setAttribute('aria-hidden', 'true');
-        copy.append(progress);
-    }
-    const action = nodeWithText('span', '继续阅读');
+    const record = shelfRecord(last);
+    const kind = isShelfNovel(last) ? '轻小说' : last.format === 'pdf' ? 'PDF' : '漫画';
+    const chapter = last.lastChapter?.name || '第 ' + (record.position.index + 1) + (isShelfNovel(last) ? ' 节' : ' 页');
+    const percent = Number.isFinite(record.fraction) ? Math.floor(record.fraction * 100) + '%' : '';
+    copy.append(title, nodeWithText('small', [kind, chapter, percent].filter(Boolean).join(' · ')));
+    const actions = document.createElement('span');
+    actions.className = 'resume-actions';
+    const action = nodeWithText('button', '继续阅读');
     action.className = 'resume-label';
-    copy.append(action);
+    action.type = 'button';
+    const more = nodeWithText('button', '⋯');
+    more.type = 'button';
+    more.setAttribute('aria-label', '管理正在阅读的书');
+    more.onclick = event => {
+        event.stopPropagation();
+        bookActions(last);
+    };
+    actions.append(action, more);
+    copy.append(actions);
     card.append(bookCover(last), copy);
     card.onclick = () => openShelfItem(last, true);
     container.append(nodeWithText('h2', '正在阅读'), card);
@@ -305,7 +300,6 @@ function displayShelf() {
     covers.reset();
     displayResume(books);
     const view = prefs.shelfView || 'grid';
-    element('shelf-options').hidden = !items.length;
     element('shelf-order').value = prefs.shelfOrder;
     list.dataset.view = view;
     for (const button of document.querySelectorAll('button[data-view]'))
@@ -321,9 +315,12 @@ function displayShelf() {
         const text = document.createElement('span');
         text.className = 'book-copy';
         const type = item.format === 'pdf' ? 'PDF' : isShelfNovel(item) ? '小说' : '漫画';
-        const source = item.catalogId ? '在线' : item.source === 'copycopy' ? '已下载' : labelFormat(item);
-        text.append(nodeWithText('small', item.damaged ? '书库文件损坏' : readingLabel(item, true)),
-            nodeWithText('strong', title), nodeWithText('small', type === source ? type : type + ' · ' + source));
+        const record = shelfRecord(item);
+        const progress = Number.isFinite(record?.fraction) ? Math.floor(record.fraction * 100) : null;
+        const source = item.catalogId ? '在线' : item.source === 'copycopy' ? '已下载' : '本地 ' + labelFormat(item);
+        const status = progress === null ? source : progress >= 100 ? '已读完' : progress + '%';
+        text.append(nodeWithText('small', item.damaged ? '文件损坏' : status),
+            nodeWithText('strong', title), nodeWithText('small', type));
         open.append(cover, text);
         open.addEventListener('click', () => openShelfItem(item));
         const more = nodeWithText('button', '⋯');
@@ -375,6 +372,7 @@ async function getSource(item) {
 
 async function openBook(item) {
     if (item.damaged) return toast('书库文件损坏，请重新导入。');
+    bridge?.setComicInput?.(false);
     cancelComicTap();
     clearTimeout(controlsTimer);
     if (active?.online && active.online !== item.online) bridge?.closeCatalog?.(active.online);
@@ -391,12 +389,14 @@ async function openBook(item) {
     element('seek-preview').hidden = true;
     await reader.open(item, () => getSource(item), bookPrefs(), locations[item.id]?.position);
     if (active !== item || !reader.engine) return;
+    bridge?.setComicInput?.(!reader.isNovel);
     element('reader').classList.toggle('comic-reader', !reader.isNovel);
     showReaderControls();
 }
 
 function backToShelf() {
     if (!active) return false;
+    bridge?.setComicInput?.(false);
     const { fromCatalog, online } = active;
     saveLocations();
     reader.close();
@@ -868,6 +868,7 @@ function setShelfOption(setting, value) {
     if (!storeState(PREFS, JSON.stringify(prefs))) toast('设备暂时无法保存书架设置。');
 }
 element('shelf-order').onchange = event => setShelfOption('shelfOrder', event.target.value);
+element('shelf-layout').onclick = () => openDialog('shelf-options');
 for (const button of document.querySelectorAll('button[data-view]'))
     button.onclick = () => setShelfOption('shelfView', button.dataset.view);
 for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = () => {
@@ -939,7 +940,7 @@ element('surface').addEventListener('click', event => {
             || window.getSelection()?.toString() || document.querySelector('dialog[open]')) return;
     const previous = comicTap;
     cancelComicTap();
-    const frame = reader.isNovel || reader.isStrip ? null : event.currentTarget.firstElementChild;
+    const frame = reader.isNovel ? null : event.currentTarget.firstElementChild;
     const hidden = element('reader').classList.contains('controls-hidden');
     if (frame && previous?.frame === frame && event.detail === 2) {
         // Undo the first tap's menu change only when a second tap confirms zoom.

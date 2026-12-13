@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -55,6 +56,7 @@ public final class MainActivity extends Activity {
     private ReadingLocations readingLocations;
     private boolean readerReady;
     private boolean reading;
+    private boolean comicInput;
     private boolean immersive;
     private boolean volumeFlip;
     private boolean darkTheme;
@@ -84,6 +86,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         library = new Library(this);
+        catalog.setCacheDirectory(getCacheDir());
         downloads = CatalogDownloads.get(this);
         imports.execute(library::cleanInterruptedWrites);
         readingState = getSharedPreferences("reading_state", MODE_PRIVATE);
@@ -117,6 +120,7 @@ public final class MainActivity extends Activity {
         web = view;
         view.setBackgroundColor(Color.TRANSPARENT);
         view.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        view.setOnTouchListener(new ComicPinch(view));
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -162,6 +166,72 @@ public final class MainActivity extends Activity {
         surface.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         view.loadUrl(HOME);
+    }
+
+    /** Claim the second pointer before WebView turns a moving first finger into a scroll. */
+    private final class ComicPinch implements View.OnTouchListener {
+        private final WebView view;
+        private boolean claimed;
+        private boolean scaling;
+        private float initialSpan;
+        private float x, y, scale;
+        private boolean posted;
+        private final Runnable draw = () -> {
+            posted = false;
+            send("move");
+        };
+
+        ComicPinch(WebView view) { this.view = view; }
+
+        private void send(String phase) {
+            if (view != web || !reading || !comicInput) return;
+            view.evaluateJavascript("window.paperPinch?.('" + phase + "'," + x + "," + y + "," + scale + ")", null);
+        }
+
+        private void measure(MotionEvent event) {
+            x = (event.getX(0) + event.getX(1)) / (2f * Math.max(1, view.getWidth()));
+            y = (event.getY(0) + event.getY(1)) / (2f * Math.max(1, view.getHeight()));
+            float span = (float) Math.hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1));
+            if (!scaling) initialSpan = Math.max(1f, span);
+            scale = span / initialSpan;
+        }
+
+        @Override public boolean onTouch(View target, MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                view.removeCallbacks(draw);
+                claimed = scaling = posted = false;
+            }
+            if (!claimed && reading && comicInput && action == MotionEvent.ACTION_POINTER_DOWN
+                    && event.getPointerCount() == 2) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                view.onTouchEvent(cancel);
+                cancel.recycle();
+                measure(event);
+                claimed = scaling = true;
+                send("start");
+                return true;
+            }
+            if (!claimed) return false;
+            if (scaling && action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 2) {
+                measure(event);
+                if (!posted) {
+                    posted = true;
+                    view.postOnAnimation(draw);
+                }
+            } else if (scaling && action != MotionEvent.ACTION_MOVE) {
+                view.removeCallbacks(draw);
+                if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() == 2) {
+                    measure(event);
+                    send("move");
+                }
+                send("end");
+                scaling = false;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) claimed = false;
+            return true;
+        }
     }
 
     private void destroyWebView() {
@@ -324,7 +394,7 @@ public final class MainActivity extends Activity {
                 if (!chapter.manga && "text".equals(selector))
                     return catalogContent(CopyCatalog.text(chapter, () -> catalog.session(segments.get(1)) == null));
                 if (chapter.manga && selector.matches("[0-9]{1,4}"))
-                    return catalogContent(CopyCatalog.image(chapter, Integer.parseInt(selector),
+                    return catalogContent(catalog.page(chapter, Integer.parseInt(selector),
                             () -> catalog.session(segments.get(1)) == null));
             }
         } catch (IOException | RuntimeException ignored) {
@@ -627,6 +697,10 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (web == owner) readerMode(enabled, fullscreen, awake, volume);
             });
+        }
+
+        @JavascriptInterface public void setComicInput(boolean enabled) {
+            runOnUiThread(() -> { if (web == owner) comicInput = enabled; });
         }
 
         @JavascriptInterface

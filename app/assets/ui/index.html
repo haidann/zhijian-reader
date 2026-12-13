@@ -13,7 +13,7 @@
 <body>
     <main id="library">
         <header class="shelf-header">
-            <h1 id="shelf-label">书架</h1>
+            <span class="compact-title" aria-hidden="true">书架</span>
             <div class="shelf-header-actions">
                 <button class="icon-button" id="toggle-search" aria-label="搜索书架" aria-expanded="false" aria-controls="shelf-search">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
@@ -22,27 +22,34 @@
             </div>
         </header>
         <section class="library-content" aria-labelledby="shelf-label">
+            <h1 id="shelf-label">书架</h1>
             <label class="search" id="shelf-search" hidden><input type="search" id="search" placeholder="搜索书名" aria-label="搜索书名"></label>
             <section id="resume-reading" hidden></section>
             <div class="collection-heading">
-                <h2>全部藏书</h2><span id="shelf-count"></span>
-                <div id="shelf-options" hidden>
+                <h2><button type="button" id="shelf-layout" aria-haspopup="dialog">全部藏书</button></h2>
+                <dialog id="shelf-options" class="bottom-sheet" aria-label="书架显示">
+                    <div class="dialog-heading"><h2>书架显示</h2><button class="quiet" data-close="shelf-options" type="button">完成</button></div>
+                    <p id="shelf-count"></p>
+                    <label>排序
                     <select id="shelf-order" aria-label="书架排序">
                         <option value="recent">最近阅读</option>
                         <option value="title">书名</option>
                         <option value="added">导入时间</option>
                     </select>
+                    </label>
+                    <div class="segmented">
                     <button type="button" data-view="list" aria-label="列表显示" aria-pressed="false">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg>
                     </button>
                     <button type="button" data-view="grid" aria-label="网格显示" aria-pressed="true">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
                     </button>
-                </div>
+                    </div>
+                </dialog>
             </div>
             <nav class="tabs" aria-label="书架分类">
                 <button data-category="all" aria-pressed="true" type="button">全部</button>
-                <button data-category="novel" aria-pressed="false" type="button">小说</button>
+                <button data-category="novel" aria-pressed="false" type="button">轻小说</button>
                 <button data-category="comic" aria-pressed="false" type="button">漫画</button>
                 <button data-category="local" aria-pressed="false" type="button">本地</button>
                 <button data-category="online" aria-pressed="false" type="button">在线</button>
@@ -254,7 +261,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.17</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.18</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">
