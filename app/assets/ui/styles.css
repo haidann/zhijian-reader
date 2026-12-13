@@ -304,12 +304,6 @@ body.has-navigation:not(.reader-open) #toast { bottom:calc(var(--app-nav-height)
         transform:scale(.965); transition-duration:70ms;
     }
     :is(.resume-card,.book-row,.catalog-entry):active { transform:scale(.987); transition-duration:80ms; }
-    #paper-navigation button::after {
-        content:""; position:absolute; left:calc(50% - 8px); bottom:3px; height:3px; width:16px;
-        background:currentColor; border-radius:3px; transform:scaleX(.25); opacity:0;
-        transition:transform .2s ease-out, opacity .14s ease;
-    }
-    #paper-navigation button[aria-current="page"]::after { transform:scaleX(1); opacity:1; }
     dialog[open]:not(.bottom-sheet) { animation:dialog-in .18s cubic-bezier(.2,.75,.3,1); }
     dialog[open]::backdrop { animation:backdrop-in .16s ease-out; }
     #toast:not([hidden]) { animation:toast-in .18s ease-out; }

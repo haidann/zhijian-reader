@@ -618,6 +618,7 @@ public final class MainActivity extends Activity {
         }
 
         private int stateLimit(String key) {
+            if ("paper.following".equals(key)) return 2 * 1024 * 1024;
             if ("paper.locations".equals(key)) return 512 * 1024;
             return "paper.preferences".equals(key) ? 4096 : 0;
         }

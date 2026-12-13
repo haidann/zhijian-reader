@@ -3,7 +3,7 @@ import { downloadPanel } from './downloads.js';
 
 const byId = id => document.getElementById(id);
 const route = (action, values) => '/catalog/' + action + '?' + new URLSearchParams(values);
-const names = { home:'首页', category:'分类', rank:'排行榜', search:'搜索' };
+const names = { home:'在线阅读', category:'在线阅读', rank:'在线阅读', search:'搜索' };
 const sections = { latest:'最近更新', popular:'人气推荐' };
 const mangaRanks = [['day','日榜'], ['week','周榜'], ['month','月榜'], ['total','总榜']];
 const novelRanks = [['popular','人气榜'], ['latest','更新榜']];
@@ -21,6 +21,9 @@ export function onlineCatalog(bridge, callbacks) {
     const catalog = byId('catalog');
     const navigation = byId('paper-navigation');
     const tabs = Array.from(navigation.querySelectorAll('[data-screen]'));
+    const channels = Array.from(byId('catalog-tabs').querySelectorAll('[data-screen]'));
+    const saveButton = byId('save-work');
+    const resumeButton = byId('resume-work');
     const types = Array.from(catalog.querySelectorAll('[data-catalog-type]'));
     const list = byId('catalog-list');
     const more = byId('catalog-more');
@@ -46,6 +49,7 @@ export function onlineCatalog(bridge, callbacks) {
     let feed = 'latest';
     let term = '';
     let work;
+    let lastChapter;
     let previous;
     let works = [];
     let chapters = [];
@@ -106,7 +110,7 @@ export function onlineCatalog(bridge, callbacks) {
         byId('library').hidden = suspended || screen !== 'library';
         catalog.hidden = suspended || screen === 'library' || screen === 'downloads';
         byId('downloads').hidden = suspended || screen !== 'downloads';
-        navigation.hidden = !downloads.supported || suspended;
+        navigation.hidden = suspended;
         for (const tab of tabs) tab.setAttribute('aria-current', tab.dataset.screen === screen ? 'page' : 'false');
     }
 
@@ -128,11 +132,15 @@ export function onlineCatalog(bridge, callbacks) {
         suspended = false;
         pane();
         if (page === 'downloads') downloads.open();
-        else if (page !== 'library') enter(page);
+        else if (page === 'online') enter('home');
         reveal(direction);
     }
 
     function setMode() {
+        for (const tab of channels) {
+            tab.setAttribute('aria-current', tab.dataset.screen === mode ? 'page' : 'false');
+        }
+        byId('catalog-tabs').hidden = mode === 'search' || mode === 'feed';
         byId('catalog-work').hidden = mode !== 'work';
         byId('catalog-browse').hidden = mode === 'work';
         byId('catalog-search').hidden = mode !== 'home' && mode !== 'search';
@@ -322,10 +330,54 @@ export function onlineCatalog(bridge, callbacks) {
         loadWorks();
     }
 
-    function openWork(item) {
-        previous = { mode, scroll:catalog.scrollTop };
+    function refreshSaved() {
+        if (mode !== 'work' || !work) return;
+        const saved = callbacks.saved(work.shelfId);
+        saveButton.textContent = saved ? '✓ 已加入书架' : '＋ 加入书架';
+        saveButton.setAttribute('aria-pressed', String(Boolean(saved)));
+        resumeButton.hidden = !lastChapter;
+        resumeButton.textContent = lastChapter ? '继续阅读 · ' + lastChapter.name : '';
+    }
+
+    saveButton.onclick = () => {
+        const saved = callbacks.saved(work.shelfId);
+        if (saved) return callbacks.removeBook(saved);
+        const added = callbacks.saveWork({
+            id:work.shelfId, catalogId:work.id, type, name:work.name,
+            cover:work.cover, author:work.author, added:Date.now(), lastChapter,
+        });
+        if (added) callbacks.toast('已加入书架');
+        refreshSaved();
+    };
+
+    function readChapter(item, book) {
+        lastChapter = { id:item.id, name:item.name, bookId:book.id };
+        const saved = callbacks.saved(work.shelfId);
+        if (saved && saved.lastChapter?.bookId !== book.id) callbacks.saveWork({ ...saved, lastChapter });
+        callbacks.openBook({ ...book, fromCatalog:true });
+    }
+
+    function continueChapter() {
+        const saved = callbacks.lookup(lastChapter.bookId);
+        if (saved) readChapter(lastChapter, saved);
+        else openChapter(lastChapter);
+    }
+    resumeButton.onclick = continueChapter;
+
+    function openSaved(item, resume) {
+        request?.abort();
+        type = item.type;
+        for (const option of types) option.setAttribute('aria-pressed', String(option.dataset.catalogType === type));
+        screen = 'online';
+        pane();
+        openWork({ ...item, id:item.catalogId }, true, resume);
+    }
+
+    function openWork(item, fromShelf = false, resume = false) {
+        previous = { mode, scroll:catalog.scrollTop, fromShelf };
         mode = 'work';
-        work = { ...item };
+        work = { ...item, shelfId:'copycopy:' + type + ':' + item.id };
+        lastChapter = callbacks.saved(work.shelfId)?.lastChapter;
         chapters = [];
         nextChapters = -1;
         selecting = false;
@@ -333,6 +385,9 @@ export function onlineCatalog(bridge, callbacks) {
         setMode();
         catalog.scrollTop = 0;
         byId('catalog-work-title').textContent = item.name;
+        byId('work-cover').replaceChildren(makeCover(item, 'feed-cover'));
+        byId('work-byline').textContent = [item.author, type === 'manga' ? '漫画' : '轻小说'].filter(Boolean).join(' · ');
+        refreshSaved();
         byId('catalog-summary').textContent = '';
         byId('catalog-group-label').hidden = true;
         renderChapters();
@@ -343,7 +398,7 @@ export function onlineCatalog(bridge, callbacks) {
             byId('catalog-summary').textContent = data.summary || '';
             group.replaceChildren(...data.groups.map(option => new Option(option.name, option.id)));
             byId('catalog-group-label').hidden = data.groups.length < 2;
-            loadChapters();
+            loadChapters(0, resume && Boolean(lastChapter));
         }, '正在加载作品…');
     }
 
@@ -367,7 +422,7 @@ export function onlineCatalog(bridge, callbacks) {
             const saved = callbacks.lookup(item.bookId);
             const queued = downloads.task(item.bookId);
             row.append(nodeWithText('strong', item.name));
-            if (saved) row.append(button('离线阅读', () => read(saved), 'secondary'));
+            if (saved) row.append(button('离线阅读', () => readChapter(item, saved), 'secondary'));
             else if (item.locked) row.append(nodeWithText('small', '需书源授权'));
             else if (selecting && !pending.has(queued?.state)) {
                 const checkbox = document.createElement('input');
@@ -390,7 +445,7 @@ export function onlineCatalog(bridge, callbacks) {
         more.hidden = nextChapters < 0;
     }
 
-    function loadChapters(offset = 0) {
+    function loadChapters(offset = 0, resume = false) {
         if (!offset) {
             chapters = [];
             selected.clear();
@@ -402,12 +457,13 @@ export function onlineCatalog(bridge, callbacks) {
             nextChapters = data.next;
             renderChapters();
             message(chapters.length ? '' : '这个分组没有可用内容。');
+            if (resume) continueChapter();
         }, '正在加载目录…');
     }
 
-    function read(book) { callbacks.openBook({ ...book, fromCatalog:true }); }
     function openChapter(item) {
-        load(signal => query('preview', { work:work.id, chapter:item.id, title:work.name, name:item.name }, signal), read, '正在打开…');
+        load(signal => query('preview', { work:work.id, chapter:item.id, title:work.name, name:item.name }, signal),
+            book => readChapter(item, book), '正在打开…');
     }
     function enqueue(entries) {
         const queued = entries.filter(item => downloads.enqueue(type, work, item)).length;
@@ -422,6 +478,10 @@ export function onlineCatalog(bridge, callbacks) {
         if (screen === 'library') return false;
         if (mode === 'work' && !catalog.hidden) {
             request?.abort();
+            if (previous.fromShelf) {
+                go('library');
+                return true;
+            }
             mode = previous.mode;
             work = null;
             if (mode === 'home') {
@@ -438,7 +498,7 @@ export function onlineCatalog(bridge, callbacks) {
             } else renderWorks();
             catalog.scrollTop = previous.scroll;
             reveal(-1);
-        } else if (screen === 'home' && mode !== 'home') {
+        } else if (screen === 'online' && mode !== 'home') {
             enter('home');
             reveal(-1);
         } else go('library');
@@ -446,9 +506,9 @@ export function onlineCatalog(bridge, callbacks) {
     }
 
     for (const tab of tabs) tab.onclick = () => go(tab.dataset.screen);
-    const launch = byId('open-catalog');
-    launch.hidden = !downloads.supported;
-    launch.onclick = () => go('home');
+    for (const channel of channels) channel.onclick = () => enter(channel.dataset.screen);
+    byId('open-catalog').hidden = !downloads.supported;
+    navigation.querySelector('[data-screen="downloads"]').hidden = !downloads.supported;
     byId('catalog-back').onclick = back;
     byId('catalog-search').onsubmit = event => {
         event.preventDefault();
@@ -471,10 +531,10 @@ export function onlineCatalog(bridge, callbacks) {
         for (const option of types) option.setAttribute('aria-pressed', String(option === tab));
         enter(mode);
     };
-    document.body.classList.toggle('has-navigation', downloads.supported);
+    document.body.classList.add('has-navigation');
     pane();
     return {
-        go, back, downloads,
+        go, back, downloads, openSaved, refreshSaved,
         suspend() {
             entrance?.cancel();
             request?.abort();
@@ -485,7 +545,7 @@ export function onlineCatalog(bridge, callbacks) {
             suspended = false;
             pane();
             if (screen === 'downloads') downloads.open();
-            else if (mode === 'work') { message(''); renderChapters(); }
+            else if (mode === 'work') { message(''); renderChapters(); refreshSaved(); }
         },
     };
 }

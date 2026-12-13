@@ -43,6 +43,8 @@ function storeState(key, value) {
 }
 
 const savedPrefs = getStored(PREFS, {});
+const FOLLOWING = 'paper.following';
+let following = getStored(FOLLOWING, {});
 let prefs = { ...standard, ...savedPrefs, comicDirectionVersion:1 };
 // Earlier versions saved their left-to-right default alongside unrelated settings.
 if (!savedPrefs.comicDirectionVersion && prefs.comic === 'ltr') prefs.comic = 'auto';
@@ -190,13 +192,35 @@ function refreshLocalLibrary() {
     }
 }
 
-const isShelfNovel = item => locations[item.id]?.novel ?? NOVELS.has(item.format);
+const isShelfNovel = item => item.catalogId ? item.type === 'novel' : locations[item.id]?.novel ?? NOVELS.has(item.format);
+const shelfTitle = item => item.catalogId ? item.name : bookTitle(item);
+const shelfRecord = item => locations[item?.lastChapter?.bookId ?? item?.id];
+
+function saveFollowing(next) {
+    if (!storeState(FOLLOWING, JSON.stringify(next))) {
+        toast('无法保存在线书架，请检查设备存储。');
+        return false;
+    }
+    following = next;
+    displayShelf();
+    return true;
+}
+
+function openShelfItem(item, resume = false) {
+    if (!item.catalogId) return openBook(item);
+    if (resume && item.lastChapter) {
+        const saved = localItems.find(book => book.id === item.lastChapter.bookId && !book.damaged);
+        if (saved) return openBook(saved);
+    }
+    catalogUI.openSaved(item, resume);
+}
 const byTitle = new Intl.Collator('zh-Hans', { numeric:true, sensitivity:'base' });
 const addedDate = new Intl.DateTimeFormat('zh-CN', { year:'numeric', month:'short', day:'numeric' });
 const shortAddedDate = new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric' });
 
 function readingLabel(item, compact = false) {
-    const record = locations[item.id];
+    const record = shelfRecord(item);
+    if (item.catalogId) return item.lastChapter?.name || '未读';
     if (Number.isFinite(record?.fraction)) return '已读 ' + Math.floor(record.fraction * 100) + '%';
     if (record?.position) return '读到第 ' + (record.position.index + 1) + (isShelfNovel(item) ? ' 节' : ' 页');
     if (!(item.added > 0)) return '';
@@ -204,10 +228,25 @@ function readingLabel(item, compact = false) {
 }
 
 function bookCover(item) {
-    const cover = nodeWithText('span', Array.from(bookTitle(item).trim()).slice(0, 2).join('') || labelFormat(item));
+    const title = shelfTitle(item).trim();
+    const cover = document.createElement('span');
+    const fallback = nodeWithText('span', Array.from(title).slice(0, 16).join('') || '书');
+    fallback.className = 'cover-title';
+    cover.dataset.tone = String((title.codePointAt(0) || 0) % 4);
+    cover.append(fallback);
     cover.className = 'book-cover' + (isShelfNovel(item) ? '' : ' comic');
     cover.setAttribute('aria-hidden', 'true');
-    if (!item.damaged) covers.observe(item, cover);
+    if (item.catalogId) {
+        if (item.cover) {
+            const image = new Image();
+            image.alt = '';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.onerror = () => image.remove();
+            image.src = '/catalog/cover?' + new URLSearchParams({ url:item.cover });
+            cover.append(image);
+        }
+    } else if (!item.damaged) covers.observe(item, cover);
     return cover;
 }
 
@@ -215,11 +254,13 @@ function visibleItems(items) {
     const term = element('search').value.trim().toLocaleLowerCase();
     return items.filter(item => {
         const content = isShelfNovel(item) ? 'novel' : 'comic';
-        return (category === 'all' || category === content) && bookTitle(item).toLocaleLowerCase().includes(term);
+        const source = item.catalogId ? 'online' : 'local';
+        return (category === 'all' || category === content || category === source)
+            && shelfTitle(item).toLocaleLowerCase().includes(term);
     }).sort((a,b) => {
-        if (prefs.shelfOrder === 'title') return byTitle.compare(bookTitle(a), bookTitle(b));
+        if (prefs.shelfOrder === 'title') return byTitle.compare(shelfTitle(a), shelfTitle(b));
         if (prefs.shelfOrder === 'added') return b.added - a.added;
-        return (locations[b.id]?.lastRead || 0) - (locations[a.id]?.lastRead || 0) || b.added - a.added;
+        return (shelfRecord(b)?.lastRead || 0) - (shelfRecord(a)?.lastRead || 0) || b.added - a.added;
     });
 }
 
@@ -227,8 +268,8 @@ function displayResume(books) {
     const container = element('resume-reading');
     container.replaceChildren();
     const last = books.reduce((recent, item) => {
-        const record = locations[item.id];
-        return !item.damaged && record?.position && record.lastRead > (locations[recent?.id]?.lastRead || 0) ? item : recent;
+        const record = shelfRecord(item);
+        return !item.damaged && record?.position && record.lastRead > (shelfRecord(recent)?.lastRead || 0) ? item : recent;
     }, null);
     container.hidden = !last || Boolean(element('search').value.trim());
     if (container.hidden) return;
@@ -237,12 +278,10 @@ function displayResume(books) {
     card.type = 'button';
     const copy = document.createElement('span');
     copy.className = 'resume-copy';
-    const label = nodeWithText('span', '继续阅读');
-    label.className = 'resume-label';
-    const title = nodeWithText('span', bookTitle(last));
+    const title = nodeWithText('span', shelfTitle(last));
     title.className = 'resume-title';
-    copy.append(label, title, nodeWithText('small', readingLabel(last)));
-    const fraction = locations[last.id].fraction;
+    copy.append(title, nodeWithText('small', (isShelfNovel(last) ? '小说' : '漫画') + ' · ' + readingLabel(last)));
+    const fraction = shelfRecord(last).fraction;
     if (Number.isFinite(fraction)) {
         const progress = document.createElement('progress');
         progress.max = 1;
@@ -250,22 +289,22 @@ function displayResume(books) {
         progress.setAttribute('aria-hidden', 'true');
         copy.append(progress);
     }
-    const arrow = nodeWithText('span', '›');
-    arrow.className = 'resume-arrow';
-    arrow.setAttribute('aria-hidden', 'true');
-    card.append(bookCover(last), copy, arrow);
-    card.onclick = () => openBook(last);
-    container.append(card);
+    const action = nodeWithText('span', '继续阅读');
+    action.className = 'resume-label';
+    copy.append(action);
+    card.append(bookCover(last), copy);
+    card.onclick = () => openShelfItem(last, true);
+    container.append(nodeWithText('h2', '正在阅读'), card);
 }
 
 function displayShelf() {
-    const items = localItems;
-    element('shelf-count').textContent = items.length + ' 本藏书';
+    const items = [...Object.values(following), ...localItems];
+    element('shelf-count').textContent = items.length + ' 本';
     const books = visibleItems(items);
     const list = element('books');
     covers.reset();
     displayResume(books);
-    const view = prefs.shelfView || (category === 'comic' ? 'grid' : 'list');
+    const view = prefs.shelfView || 'grid';
     element('shelf-options').hidden = !items.length;
     element('shelf-order').value = prefs.shelfOrder;
     list.dataset.view = view;
@@ -277,20 +316,21 @@ function displayShelf() {
         const open = document.createElement('button');
         open.type = 'button';
         open.className = 'book-row';
-        const title = bookTitle(item);
+        const title = shelfTitle(item);
         const cover = bookCover(item);
         const text = document.createElement('span');
         text.className = 'book-copy';
-        text.append(nodeWithText('strong', title), nodeWithText('small', item.damaged ? '书库文件损坏，可以移除后重新导入' : [
-            labelFormat(item), readingLabel(item, view === 'grid'),
-        ].filter(Boolean).join(' · ')));
+        const type = item.format === 'pdf' ? 'PDF' : isShelfNovel(item) ? '小说' : '漫画';
+        const source = item.catalogId ? '在线' : item.source === 'copycopy' ? '已下载' : labelFormat(item);
+        text.append(nodeWithText('small', item.damaged ? '书库文件损坏' : readingLabel(item, true)),
+            nodeWithText('strong', title), nodeWithText('small', type === source ? type : type + ' · ' + source));
         open.append(cover, text);
-        open.addEventListener('click', () => openBook(item));
+        open.addEventListener('click', () => openShelfItem(item));
         const more = nodeWithText('button', '⋯');
         more.type = 'button';
         more.className = 'quiet book-more';
-        more.setAttribute('aria-label', '移除《' + title + '》');
-        more.addEventListener('click', () => requestRemoval(item));
+        more.setAttribute('aria-label', '管理《' + title + '》');
+        more.addEventListener('click', () => bookActions(item));
         row.append(open, more);
         fragment.append(row);
     }
@@ -301,10 +341,24 @@ function displayShelf() {
     element('sample-book').hidden = items.length !== 0;
 }
 
+function bookActions(item) {
+    element('action-title').textContent = shelfTitle(item);
+    element('action-open').textContent = item.catalogId ? '查看作品目录' : '打开阅读';
+    element('action-open').onclick = () => {
+        element('book-actions').close();
+        openShelfItem(item);
+    };
+    element('action-remove').onclick = () => {
+        element('book-actions').close();
+        requestRemoval(item);
+    };
+    openDialog('book-actions');
+}
+
 function requestRemoval(item) {
     pendingRemoval = item;
-    element('remove-name').textContent = '《' + bookTitle(item) + '》';
-    element('remove-detail').textContent = item.source === 'copycopy'
+    element('remove-name').textContent = '《' + shelfTitle(item) + '》';
+    element('remove-detail').textContent = item.catalogId ? '仅取消在线收藏，已下载的章节和阅读进度会保留。' : item.source === 'copycopy'
         ? '本地下载文件和这本书的阅读记录会被移除。' : '手机中的原文件会保留。';
     element('remove-book').returnValue = '';
     openDialog('remove-book');
@@ -745,8 +799,29 @@ window.paperExternalOpen = async book => {
     openBook(book);
 };
 
-element('import-files').onclick = () => bridge ? bridge.selectFiles() : element('browser-files').click();
-element('import-folder').onclick = () => bridge ? bridge.selectFolder() : toast('图片目录导入可在 Android 版使用');
+element('library').onscroll = event => event.currentTarget.classList.toggle('compact', event.currentTarget.scrollTop > 32);
+element('toggle-search').onclick = () => {
+    const box = element('shelf-search');
+    box.hidden = !box.hidden;
+    element('toggle-search').setAttribute('aria-expanded', String(!box.hidden));
+    element('library').scrollTop = 0;
+    if (!box.hidden) element('search').focus();
+    else {
+        element('search').value = '';
+        displayShelf();
+    }
+};
+element('import-files').onclick = () => openDialog('import-sheet');
+element('pick-books').onclick = () => {
+    element('import-sheet').close();
+    if (bridge) bridge.selectFiles();
+    else element('browser-files').click();
+};
+element('import-folder').hidden = !bridge?.selectFolder;
+element('import-folder').onclick = () => {
+    element('import-sheet').close();
+    bridge.selectFolder();
+};
 element('browser-files').onchange = event => {
     const imported = [];
     const failures = [];
@@ -767,6 +842,12 @@ element('remove-book').addEventListener('close', event => {
     const item = pendingRemoval;
     pendingRemoval = null;
     if (event.target.returnValue !== 'remove' || !item) return;
+    if (item.catalogId) {
+        const next = { ...following };
+        delete next[item.id];
+        if (saveFollowing(next)) catalogUI.refreshSaved();
+        return;
+    }
     const removed = bridge ? bridge.deleteBook(item.id) : preview.delete(item.id);
     if (!removed) return toast('移除失败');
     covers.remove(item.id);
@@ -953,6 +1034,8 @@ element('reader-upscale').onclick = () => updateSetting('upscale', bookPrefs().u
 
 const catalogUI = onlineCatalog(bridge, {
     openBook,
+    saved:id => following[id],
+    saveWork:item => saveFollowing({ ...following, [item.id]:item }),
     books:() => localItems,
     removeBook:requestRemoval,
     lookup:id => localItems.find(item => item.id === id && !item.damaged),
