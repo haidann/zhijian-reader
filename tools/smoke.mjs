@@ -262,7 +262,9 @@ try {
     native.on('pageerror', error => nativeErrors.push(error.message));
     const payload = { id:'external-01', name:'系统漫画.cbz', format:'cbz', added:Date.now(), size:400 };
     await native.addInitScript(book => {
-        if (!localStorage.getItem('paper.preferences')) localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off' }));
+        if (!localStorage.getItem('paper.preferences')) localStorage.setItem('paper.preferences', JSON.stringify({
+            upscale:'off', shelfView:'list', shelfOrder:'title', font:20, layout:'vertical', script:'traditional',
+        }));
         window.PaperAndroid = { books:() => JSON.stringify([book]),
             applyTheme:(color, dark) => { window.appliedTheme = { color, dark }; },
             restoreState:key => sessionStorage.getItem(key),
@@ -273,9 +275,53 @@ try {
     await native.route('**/book/external-01/content', route => route.fulfill({ body:cbz }));
     await native.goto('http://127.0.0.1:' + server.address().port);
     await native.waitForFunction(() => window.readyForOpen);
+    const viewSwitch = native.locator('#shelf-view-switch');
+    const checkView = async view => {
+        assert.equal(await native.locator('#books').getAttribute('data-view'), view);
+        assert.equal(await native.locator('#shelf-options [aria-pressed=true]').getAttribute('data-view'), view);
+        assert.equal(await viewSwitch.getAttribute('aria-label'), view === 'grid' ? '切换为列表' : '切换为网格');
+        assert.equal(await viewSwitch.locator('svg:visible').count(), 1);
+        assert.equal(await native.locator('#books').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length),
+            view === 'grid' ? 3 : 1);
+    };
+    await checkView('grid');
+    await viewSwitch.click();
+    await native.reload();
+    await checkView('list');
+    await viewSwitch.click();
+    await native.reload();
+    await checkView('grid');
+    const migrated = await native.evaluate(() => JSON.parse(sessionStorage.getItem('paper.preferences')));
+    assert.deepEqual([migrated.shelfOrder, migrated.font, migrated.layout, migrated.script], ['title',20,'vertical','traditional']);
+    const checkTabs = async selected => {
+        const result = await native.locator('#settings-tabs').evaluate(group => {
+            const [left, right] = Array.from(group.children, el => el.getBoundingClientRect());
+            const box = group.getBoundingClientRect();
+            const active = group.querySelector('[aria-pressed=true]');
+            const style = getComputedStyle(active);
+            return [active.dataset.settingsTab, Math.abs(left.width - right.width) < 1, left.height === right.height,
+                [left.left - box.left, box.right - right.right, left.top - box.top, box.bottom - left.bottom]
+                    .every(gap => Math.abs(gap - 4) < .1),
+                parseFloat(style.borderRadius) >= left.height / 2,
+                style.backgroundColor !== getComputedStyle(group).backgroundColor, group.scrollWidth <= group.clientWidth];
+        });
+        assert.deepEqual(result, [selected,true,true,true,true,true,true]);
+    };
     await native.locator('#library-settings').click();
+    await native.locator('#settings').evaluate(dialog => Promise.all(dialog.getAnimations().map(a => a.finished)));
+    await checkTabs('general');
+    for (const width of [320, 384, 412]) {
+        await native.setViewportSize({ width, height:832 });
+        await native.locator('[data-settings-tab="reading"]').click();
+        await checkTabs('reading');
+        await native.locator('[data-settings-tab="general"]').click();
+        await checkTabs('general');
+    }
+    await native.setViewportSize({ width:412, height:915 });
     assert.equal(await background(native, '#library'), black);
     await native.locator('[data-setting="shelfTheme"][data-value="day"]').click();
+    await checkTabs('general');
+    console.log('PASS one-time shelf upgrade, saved list/grid choices, equal settings segments at 320/384/412px');
     assert.equal(await background(native, '#library'), 'rgb(255, 255, 255)');
     const color = () => native.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--green').trim());
     const initial = await color();

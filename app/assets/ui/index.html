@@ -27,6 +27,10 @@
             <section id="resume-reading" hidden></section>
             <div class="collection-heading">
                 <h2><button type="button" id="shelf-layout" aria-haspopup="dialog">全部藏书</button></h2>
+                <button id="shelf-view-switch" type="button" data-current="grid" aria-label="切换为列表" aria-controls="books">
+                    <svg class="show-list" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg>
+                    <svg class="show-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                </button>
                 <dialog id="shelf-options" class="bottom-sheet" aria-label="书架显示">
                     <div class="dialog-heading"><h2>书架显示</h2><button class="quiet" data-close="shelf-options" type="button">完成</button></div>
                     <p id="shelf-count"></p>
@@ -280,7 +284,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.19</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.20</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">

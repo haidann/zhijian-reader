@@ -46,6 +46,13 @@ const savedPrefs = getStored(PREFS, {});
 const FOLLOWING = 'paper.following';
 let following = getStored(FOLLOWING, {});
 let prefs = { ...standard, ...savedPrefs, comicDirectionVersion:1 };
+// Old builds saved the default list even when only reading settings were changed.
+// Once a view is chosen in this layout, keep that choice across launches.
+if (savedPrefs.shelfViewVersion !== 1 || !['grid', 'list'].includes(prefs.shelfView)) {
+    prefs.shelfView = 'grid';
+    prefs.shelfViewVersion = 1;
+    if (savedPrefs.shelfView === 'list') storeState(PREFS, JSON.stringify({ ...savedPrefs, shelfView:'grid', shelfViewVersion:1 }));
+}
 if (prefs.script === 'taiwan') prefs.script = 'traditional';
 // Earlier versions saved their left-to-right default alongside unrelated settings.
 if (!savedPrefs.comicDirectionVersion && prefs.comic === 'ltr') prefs.comic = 'auto';
@@ -300,9 +307,12 @@ function displayShelf() {
     const list = element('books');
     covers.reset();
     displayResume(books);
-    const view = prefs.shelfView || 'grid';
+    const view = prefs.shelfView;
     element('shelf-order').value = prefs.shelfOrder;
     list.dataset.view = view;
+    const toggle = element('shelf-view-switch');
+    toggle.dataset.current = view;
+    toggle.setAttribute('aria-label', view === 'grid' ? '切换为列表' : '切换为网格');
     for (const button of document.querySelectorAll('button[data-view]'))
         button.setAttribute('aria-pressed', String(button.dataset.view === view));
     const fragment = document.createDocumentFragment();
@@ -871,6 +881,7 @@ function setShelfOption(setting, value) {
 }
 element('shelf-order').onchange = event => setShelfOption('shelfOrder', event.target.value);
 element('shelf-layout').onclick = () => openDialog('shelf-options');
+element('shelf-view-switch').onclick = () => setShelfOption('shelfView', prefs.shelfView === 'grid' ? 'list' : 'grid');
 for (const button of document.querySelectorAll('button[data-view]'))
     button.onclick = () => setShelfOption('shelfView', button.dataset.view);
 for (const tab of document.querySelectorAll('[data-category]')) tab.onclick = () => {

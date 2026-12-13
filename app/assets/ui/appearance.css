@@ -57,12 +57,25 @@ button svg { width:21px; height:21px; stroke:currentColor; fill:none; stroke-wid
     color:var(--shell); background:var(--text); border-radius:24px; }
 .resume-label { width:max-content; min-height:34px; padding:7px 14px; font-size:.85rem; }
 .resume-actions button:last-child { border-radius:50%; min-height:34px; width:34px; padding:0; background:var(--line); font-weight:800; }
+.collection-heading { display:flex; align-items:center; justify-content:space-between; }
 #shelf-layout { padding:0; text-align:left; font-weight:inherit; }
+#shelf-view-switch { width:44px; padding:0; margin-right:-8px; color:var(--muted); border-radius:50%; }
+#shelf-view-switch:active { background:var(--line); }
+#shelf-view-switch[data-current=grid] .show-grid,
+#shelf-view-switch[data-current=list] .show-list { display:none; }
 #shelf-count { margin:6px 0 12px; color:var(--muted); font-size:.85rem; }
 #shelf-options label { display:flex; justify-content:space-between; align-items:center; margin:8px 0; }
 #shelf-options select { background:var(--shell); color:var(--text); border:0; border-radius:12px; padding:8px; min-height:44px; }
-#shelf-options .segmented { display:flex; }
-#shelf-options .segmented button { flex:1; min-height:44px; }
+#settings-tabs,#shelf-options .segmented {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch;
+    width:100%; padding:4px; background:var(--line); border-radius:999px;
+}
+#settings-tabs button,#shelf-options .segmented button {
+    min-height:44px; padding:6px; border-radius:inherit; line-height:1.35;
+}
+#settings-tabs [aria-pressed=true],#shelf-options .segmented [aria-pressed=true] {
+    color:var(--shell); background:var(--text); font-weight:750; box-shadow:none;
+}
 .tabs { margin:3px 0 18px; gap:8px; overflow-x:auto; scrollbar-width:none; }
 .tabs button { flex:none; background:var(--line); color:var(--text); min-height:33px; font-size:.87rem; font-weight:550; padding:5px 11px; white-space:nowrap; }
 .shelf-list[data-view=grid] { gap:20px clamp(18px,7.5vw,44px); }
@@ -150,7 +163,8 @@ dialog { border-radius:21px; padding:17px 18px; }
 dialog.bottom-sheet { border-radius:24px 24px 0 0; }
 dialog.bottom-sheet::before { content:""; display:block; width:36px; height:4px; border-radius:4px;
     background:var(--muted); opacity:.45; margin:8px auto 0; }
-#settings .choices button,#settings .segmented { border-radius:22px; }
+#settings .choices button { border-radius:22px; }
+#settings .choices [aria-pressed=true] { color:var(--text); }
 #settings [data-setting="theme"]::before { content:""; display:inline-block; vertical-align:middle;
     width:16px; height:16px; border-radius:50%; border:1px solid #9998; margin-right:5px; background:#fff; }
 #settings [data-value="paper"]::before { background:#f7edda; }
