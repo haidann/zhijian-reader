@@ -20,6 +20,9 @@
 button svg { width:21px; height:21px; stroke:currentColor; fill:none; stroke-width:1.8;
     stroke-linecap:round; stroke-linejoin:round; vertical-align:middle; }
 #library { background:var(--shell); }
+:root[data-theme="black"] #library { --card:#1d1d20; --line:#2c2c2e; --text:#fff; --muted:#aaaab0; }
+:root[data-theme="black"] .shelf-header-actions button::before { background:#272729; }
+:root[data-theme="black"] #paper-navigation { background:#19191bef; border-color:#29292b; }
 .shelf-header,.catalog-header {
     position:sticky; top:0; z-index:2; min-height:74px; flex-shrink:0;
     padding:12px max(16px,calc((100% - 724px)/2)) 6px;

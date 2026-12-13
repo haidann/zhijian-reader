@@ -1,10 +1,10 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[下载 v0.2.18](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.18)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[下载 v0.2.19](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.19)
 
 ## 试读
 
-打开应用，点「试读 MOBI」。在右上角「设置」里选「台灣繁體」和「直排 · 右起」。直排正文从上往下读，每列从右向左排列，底部左侧是「下一页」。简繁切换仅改变显示，原始书籍内容可随时恢复。
+打开应用，点「试读 MOBI」。在右上角「设置」里选「繁体」和「直排 · 右起」。直排正文从上往下读，每列从右向左排列，底部左侧是「下一页」。简繁切换仅改变显示，原始书籍内容可随时恢复。
 
 「导入」使用系统文件选择器，支持多选、逐项进度和取消。「图片目录」批量复制目录中的漫画图片。导入后的文件副本存放在应用私有空间，移除藏书时保留原文件。卸载时系统会清除这个私有书库及本机进度。
 
@@ -42,6 +42,8 @@ Android 版按书保存进度、书签和阅读方向。从旧版覆盖安装会
 
 漫画向下滑动可为当前书选择双页方向。双页从第 2、3 页开始配对，首尾单页全宽显示。在页眉点「退出双页」或上滑可回到单页。小说可选「横排 · 左右翻页」、整列直排和跨章节的连续滚动。横排分页时向左划前进，向右划返回。漫画双击按当前画面放大约 1.75 倍，双指缩放以触点为中心。漫画画质可选择原图或基于 Anime4K 的轻量超分，受设备 GPU 支持情况与图像尺寸限制。
 
+书架默认使用纯黑背景和三列书封，可在「设置 → 通用 → 书架外观」切换浅色或跟随阅读背景。漫画和小说各自记忆翻页特效，可在「设置 → 阅读默认」或阅读中的「设置」选择平移、覆盖、淡化、景深或无动画。漫画默认覆盖，小说默认平移。连续滚动和条漫沿用滚动手势。启用系统减少动态效果时关闭翻页动画。
+
 ## 构建
 
 安装 JDK、Android SDK Platform 35 和 Build Tools 35.0.0。Windows PowerShell 7 的构建脚本直接调用 SDK 工具。项目已带上构建所需的阅读模块，构建过程无需下载运行时依赖。
@@ -58,7 +60,7 @@ Android 版按书保存进度、书签和阅读方向。从旧版覆盖安装会
 
 - 借鉴 [Readium CSS 的中文直排分页思路](https://readium.org/css/docs/CSS03-injection_and_pagination.html)，使用 CSS `vertical-rl`、Unicode 标点方向和右起翻页。
 - 使用 [Foliate JS](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) 解析 MOBI、KF8 和 EPUB。所用模块包含 Foliate 随附的 [zip.js](https://github.com/gildas-lormeau/zip.js) 和 [fflate](https://github.com/101arrowz/fflate)。
-- 使用 [opencc-js 1.4.2](https://github.com/nk2028/opencc-js) 的 OpenCC 字典进行台湾繁体和简体转换。
+- 使用 [opencc-js 1.4.2](https://github.com/nk2028/opencc-js) 的 OpenCC 字典进行繁体和简体转换。
 - 使用 [libarchive.js 2.0.2](https://github.com/nika-begiashvili/libarchivejs) 的 WebAssembly 解压 RAR 和 7Z，并以 [Mihon](https://github.com/mihonapp/mihon) 的本地漫画体验作为参考。
 - 使用 [DOMPurify 3.5.0](https://github.com/cure53/DOMPurify) 清理第三方书籍的正文 HTML。上游许可位于 `app/assets/ui/licenses`。
 - 使用 [Anime4K.js](https://github.com/monyone/Anime4K.js) 的 Anime4K 轻量 2 倍模型进行设备端画质增强，许可位于 `app/assets/ui/licenses`。

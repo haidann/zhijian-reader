@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="day">
+<html lang="zh-CN" data-theme="black">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -202,6 +202,11 @@
             <button type="button" data-settings-tab="general" aria-pressed="true">通用</button>
             <button type="button" data-settings-tab="reading" aria-pressed="false">阅读默认</button>
         </div>
+        <fieldset data-for="general"><legend>书架外观</legend><div class="choices">
+            <button data-setting="shelfTheme" data-value="black" type="button">纯黑</button>
+            <button data-setting="shelfTheme" data-value="day" type="button">浅色</button>
+            <button data-setting="shelfTheme" data-value="auto" type="button">跟随阅读背景</button>
+        </div></fieldset>
         <fieldset data-for="general"><legend>界面颜色</legend><div class="palette-options" id="palette-options">
             <button type="button" data-setting="palette" data-value="ocean"><span class="swatch ocean" aria-hidden="true"></span>海盐蓝</button>
             <button type="button" data-setting="palette" data-value="iris"><span class="swatch iris" aria-hidden="true"></span>鸢尾紫</button>
@@ -219,6 +224,13 @@
             <button data-setting="mobiImport" data-value="original" type="button">保留 MOBI</button>
             <button data-setting="mobiImport" data-value="convert" type="button">转换为 CBZ</button>
         </div></fieldset>
+        <fieldset data-for="novel"><legend>小说翻页特效</legend><div class="choices turn-choices">
+            <button data-setting="novelTurn" data-value="slide" type="button">平移</button>
+            <button data-setting="novelTurn" data-value="cover" type="button">覆盖</button>
+            <button data-setting="novelTurn" data-value="fade" type="button">淡化</button>
+            <button data-setting="novelTurn" data-value="depth" type="button">景深</button>
+            <button data-setting="novelTurn" data-value="none" type="button">无动画</button>
+        </div></fieldset>
         <fieldset data-for="novel"><legend>文字大小与行距</legend>
             <label class="slider">字号 <input type="range" id="font-size" min="15" max="34" step="1"><output for="font-size"></output></label>
             <label class="slider">行距 <input type="range" id="line-spacing" min="1.4" max="2.4" step=".1"><output for="line-spacing"></output></label>
@@ -231,13 +243,20 @@
         <fieldset data-for="novel"><legend>小说字形</legend><div class="choices">
             <button data-setting="script" data-value="original" type="button">原文</button>
             <button data-setting="script" data-value="simplified" type="button">简体</button>
-            <button data-setting="script" data-value="taiwan" type="button">台灣繁體</button>
+            <button data-setting="script" data-value="traditional" type="button">繁体</button>
         </div></fieldset>
         <fieldset data-for="novel" id="encoding-setting" hidden><legend>TXT 编码</legend><div class="choices">
             <button data-setting="encoding" data-value="auto" type="button">自动</button>
             <button data-setting="encoding" data-value="utf-8" type="button">UTF-8</button>
             <button data-setting="encoding" data-value="gb18030" type="button">GBK</button>
             <button data-setting="encoding" data-value="big5" type="button">Big5</button>
+        </div></fieldset>
+        <fieldset data-for="comic"><legend>漫画翻页特效</legend><div class="choices turn-choices">
+            <button data-setting="comicTurn" data-value="slide" type="button">平移</button>
+            <button data-setting="comicTurn" data-value="cover" type="button">覆盖</button>
+            <button data-setting="comicTurn" data-value="fade" type="button">淡化</button>
+            <button data-setting="comicTurn" data-value="depth" type="button">景深</button>
+            <button data-setting="comicTurn" data-value="none" type="button">无动画</button>
         </div></fieldset>
         <fieldset data-for="comic"><legend>漫画阅读方向</legend><div class="choices">
             <button data-setting="comic" data-value="single" type="button">单页</button>
@@ -261,7 +280,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.18</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.19</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">

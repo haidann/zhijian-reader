@@ -2,6 +2,7 @@ import { NOVELS, bookTitle, labelFormat, nodeWithText, openNovel, openComic } fr
 import { prepareImage } from './image-budget.js';
 import { SectionProgress } from './vendor/foliate/progress.js';
 import { clamp, pageMetrics, pickPitch, coverWidths, snapOffset, pageTarget } from './paging.js';
+import { captureTurn, playTurn, stopTurn, turnEffect } from './page-motion.js';
 
 const byId = id => document.getElementById(id);
 const surface = byId('surface');
@@ -9,9 +10,9 @@ const STRIP_BYTES = 56 * 1024 * 1024;
 const STRIP_PAGES = 8;
 const converters = Object.create(null);
 async function loadConverter(script) {
-    if ((script !== 'simplified' && script !== 'taiwan') || converters[script]) return;
+    if ((script !== 'simplified' && script !== 'traditional') || converters[script]) return;
     const { Converter } = await import('./vendor/opencc.js');
-    converters[script] ||= Converter(script === 'simplified' ? { from:'twp', to:'cn' } : { from:'cn', to:'twp' });
+    converters[script] ||= Converter(script === 'simplified' ? { from:'twp', to:'cn' } : { from:'cn', to:'t' });
 }
 const convert = (text, script) => converters[script]?.(text) ?? text;
 
@@ -38,7 +39,9 @@ export class Reader {
             });
         }, { passive:true });
         surface.addEventListener('click', event => this.anchorClick(event));
+        surface.parentElement.addEventListener('pointerdown', stopTurn, { capture:true });
         new ResizeObserver(() => {
+            stopTurn();
             if (this.stripFrames) {
                 this.updateStripEnd();
                 this.restoreStrip(this.stripFrames[this.index]);
@@ -384,8 +387,7 @@ export class Reader {
         clearTimeout(this.settleTimer);
         clearTimeout(this.turnTimer);
         cancelAnimationFrame(this.turnFrame);
-        this.chapterMotion?.cancel();
-        this.chapterMotion = null;
+        stopTurn();
         this.turnFrame = 0;
         surface.classList.remove('turning');
     }
@@ -397,23 +399,32 @@ export class Reader {
             if (this.busy || this.turnFrame || this.draggingColumn || !this.isNovel || this.isNovelContinuous) return;
             const offset = this.pageOffset();
             const target = snapOffset(offset, this.extent(), this.pageStride);
-            if (Math.abs(target - offset) > 1) this.turnTo(target);
+            if (Math.abs(target - offset) > 1) this.turnTo(target, true);
         }, 220);
     }
 
-    turnTo(target) {
+    turnTo(target, settle = false) {
         this.cancelPageMotion();
         const extent = this.extent();
         target = clamp(target, 0, extent);
         const from = this.pageOffset();
-        const motion = Math.abs(target - from) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const effect = turnEffect(this.prefs.novelTurn);
         const finish = () => {
             this.cancelPageMotion();
             this.setPageOffset(target);
             this.ratio = extent ? clamp(this.pageOffset() / extent, 0, 1) : 1;
             this.persist(true);
         };
-        if (!motion) return finish();
+        if (effect === 'none' || Math.abs(target - from) <= 1) return finish();
+        if (!settle && effect !== 'slide') {
+            const direction = Math.sign(target - from) * (this.isReversed ? -1 : 1);
+            const capture = captureTurn(surface, effect, direction);
+            if (capture) {
+                finish();
+                playTurn(surface, capture);
+                return;
+            }
+        }
         const start = performance.now();
         const duration = clamp(150 + Math.abs(target - from) * .25, 170, 340);
         surface.classList.add('turning');
@@ -482,14 +493,9 @@ export class Reader {
         let failed = false;
         try {
             if (this.isNovel) {
-                await this.drawNovel(renderId, this.index, this.ratio, target);
-                if (this.draw === renderId && turnDirection && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-                    this.chapterMotion = surface.animate(
-                        { transform:['translateX(' + turnDirection * 24 + 'px)', 'none'] },
-                        { duration:170, easing:'ease-out' });
-                }
+                await this.drawNovel(renderId, this.index, this.ratio, target, turnDirection);
             } else if (this.isStrip) this.drawStrip(renderId);
-            else await this.drawPage(renderId, this.index);
+            else await this.drawPage(renderId, this.index, turnDirection);
         } catch (error) {
             if (this.draw !== renderId) return;
             failed = true;
@@ -525,7 +531,7 @@ export class Reader {
         const result = await pending;
         const article = document.createElement('article');
         article.className = 'novel ' + layout;
-        article.lang = script === 'taiwan' ? 'zh-TW' : 'zh-CN';
+        article.lang = script === 'traditional' ? 'zh-Hant' : 'zh-CN';
         article.append(result.fragment ?? result);
         for (const image of article.querySelectorAll('img[width][height]')) {
             const width = image.getAttribute('width');
@@ -562,13 +568,14 @@ export class Reader {
         return { article, result };
     }
 
-    async drawNovel(renderId, index, ratio, target) {
+    async drawNovel(renderId, index, ratio, target, direction) {
         const { article, result } = await this.makeNovelArticle(index, target, renderId);
         if (this.isVertical && document.fonts?.status === 'loading') await document.fonts.ready;
         if (this.draw !== renderId) {
             result.release?.();
             return;
         }
+        const capture = captureTurn(surface, turnEffect(this.prefs.novelTurn), direction);
         surface.className = this.prefs.layout;
         byId('reader-title').textContent = convert(this.engine.title || bookTitle(this.item), this.prefs.script);
         if (this.isNovelContinuous) article.dataset.section = index;
@@ -589,6 +596,7 @@ export class Reader {
         this.restore(ratio);
         if (anchor) this.goToAnchor(anchor);
         if (this.extent() < 2) this.ratio = 1;
+        playTurn(surface, capture);
     }
 
     async loadNovelNeighbor(index, before, renderId) {
@@ -663,7 +671,7 @@ export class Reader {
         this.enhancedPages = [];
     }
 
-    async drawPage(renderId, index) {
+    async drawPage(renderId, index, direction) {
         this.stopEnhancement?.();
         if (!surface.querySelector('.comic-page img')) {
             surface.className = 'comic-surface';
@@ -686,16 +694,13 @@ export class Reader {
         if (this.draw !== renderId) return;
         const frame = document.createElement('div');
         frame.className = 'comic-page' + (pair ? ' spread' : '');
-        if (surface.querySelector('.comic-page img') && this.displayedPage !== index) {
-            const forward = index > this.displayedPage;
-            frame.classList.add(forward === this.isReversed ? 'turn-next' : 'turn-previous');
-        }
         if (pair) {
             const spread = document.createElement('div');
             spread.className = 'comic-spread';
             spread.append(...(this.isReversed ? images.slice().reverse() : images));
             frame.append(spread);
         } else frame.append(images[0]);
+        const capture = captureTurn(surface, turnEffect(this.prefs.comicTurn), direction);
         this.zoom = 1;
         this.zoomBase = null;
         surface.className = 'comic-surface';
@@ -703,6 +708,7 @@ export class Reader {
         this.releasePageEnhancements();
         this.displayedPage = index;
         surface.scrollTo(0, 0);
+        playTurn(surface, capture);
         const following = index + indexes.length;
         const ahead = this.item.online ? 3 : 1;
         const upcoming = [];
@@ -947,10 +953,11 @@ export class Reader {
 
     async step(direction) {
         if (this.busy || this.turnFrame || !this.count) return;
+        const visualDirection = this.isReversed ? -direction : direction;
         if (!this.isNovel) {
             const target = direction > 0 ? this.lastVisiblePage + 1 : this.spreadStart(this.index - 1);
             if (target < 0 || target >= this.count) return;
-            if (target !== this.index) return this.show(target);
+            if (target !== this.index) return this.show(target, 0, null, visualDirection);
             return;
         }
         if (this.isNovelContinuous) {
@@ -963,12 +970,13 @@ export class Reader {
         if (extent > 2 && ((direction > 0 && offset < extent - 2) || (direction < 0 && offset > 2))) {
             this.turnTo(pageTarget(offset, direction, extent, this.pageStride, surface.clientWidth));
         } else if (this.index + direction >= 0 && this.index + direction < this.count) {
-            await this.show(this.index + direction, direction < 0 ? 1 : 0, null, this.isHorizontalPaged ? direction : 0);
+            await this.show(this.index + direction, direction < 0 ? 1 : 0, null, visualDirection);
         }
     }
 
     async settings(next, position = this.position()) {
         if (!this.item) return;
+        stopTurn();
         const previous = this.prefs;
         if (this.isNovel && this.item.format === 'txt' && previous.encoding !== next.encoding) {
             return this.open(this.item, this.getFile, next, position);
@@ -1053,7 +1061,6 @@ export class Reader {
             } else {
                 if (!this.zoomBase) {
                     viewport = { width:surface.clientWidth, height:surface.clientHeight };
-                    frame.classList.remove('turn-next', 'turn-previous');
                     this.zoomBase = Array.from(frame.querySelectorAll('img'), image => {
                         const { width, height } = image.getBoundingClientRect();
                         return { image, width, height };
@@ -1084,6 +1091,7 @@ export class Reader {
             const x = u * surface.clientWidth;
             const y = v * surface.clientHeight;
             if (phase === 'start') {
+                stopTurn();
                 this.suppressTap = true;
                 point = pinch = null;
                 nativePinch = { zoom:this.zoom, anchor:zoomAnchor(x, y) };

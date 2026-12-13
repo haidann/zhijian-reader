@@ -112,6 +112,7 @@ export function onlineCatalog(bridge, callbacks) {
         catalog.hidden = suspended || screen === 'library' || screen === 'downloads';
         byId('downloads').hidden = suspended || screen !== 'downloads';
         navigation.hidden = suspended;
+        if (!suspended) callbacks.applyAppearance();
         for (const tab of tabs) tab.setAttribute('aria-current', tab.dataset.screen === screen ? 'page' : 'false');
     }
 

@@ -12,7 +12,7 @@ const preview = new Map();
 const standard = { theme:'day', palette:'ocean', customColor:defaultColor,
     layout:'horizontal', script:'original', font:21, leading:1.8, encoding:'auto', comic:'auto',
     mobiImport:'original', upscale:'anime4k', comicDim:25, fullscreen:true, keepAwake:true, volumeFlip:false,
-    shelfOrder:'recent', shelfView:null };
+    shelfOrder:'recent', shelfView:'grid', shelfTheme:'black', comicTurn:'cover', novelTurn:'slide' };
 const PREFS = 'paper.preferences';
 const LOCATIONS = 'paper.locations';
 const SAMPLE = { id:'sample-mobi', name:'雨夜书店.mobi', format:'mobi' };
@@ -46,6 +46,7 @@ const savedPrefs = getStored(PREFS, {});
 const FOLLOWING = 'paper.following';
 let following = getStored(FOLLOWING, {});
 let prefs = { ...standard, ...savedPrefs, comicDirectionVersion:1 };
+if (prefs.script === 'taiwan') prefs.script = 'traditional';
 // Earlier versions saved their left-to-right default alongside unrelated settings.
 if (!savedPrefs.comicDirectionVersion && prefs.comic === 'ltr') prefs.comic = 'auto';
 const nativeLocations = typeof bridge?.loadLocations === 'function';
@@ -410,7 +411,6 @@ function backToShelf() {
     element('reader').hidden = true;
     if (fromCatalog) catalogUI.resume();
     else catalogUI.go('library');
-    applyAppearance();
     displayShelf();
     return true;
 }
@@ -426,7 +426,9 @@ function back() {
 window.paperBack = back;
 
 function applyAppearance() {
-    const { background, dark } = appearance(prefs, Boolean(active));
+    const shelf = !active && !element('library').hidden;
+    const theme = shelf && prefs.shelfTheme !== 'auto' ? prefs.shelfTheme : prefs.theme;
+    const { background, dark } = appearance({ ...prefs, theme }, Boolean(active));
     bridge?.applyTheme?.(background, dark);
 }
 
@@ -1035,6 +1037,7 @@ element('reader-upscale').onclick = () => updateSetting('upscale', bookPrefs().u
 
 const catalogUI = onlineCatalog(bridge, {
     openBook,
+    applyAppearance,
     saved:id => following[id],
     saveWork:item => saveFollowing({ ...following, [item.id]:item }),
     books:() => localItems,

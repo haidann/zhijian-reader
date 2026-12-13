@@ -95,9 +95,10 @@ try {
     await expectText('.novel', '计算机和一部旧收音机');
     assert.equal(requestedModules.has('/vendor/purify.es.mjs'), true);
     assert.equal(requestedModules.has('/vendor/opencc.js'), false);
-    await change('script', 'taiwan');
+    await change('script', 'traditional');
     await expectText('.novel', '計算機和一部舊收音機');
-    await expectText('.novel', '軟體');
+    await expectText('.novel', '軟件');
+    assert.equal(await novel.getAttribute('lang'), 'zh-Hant');
     assert.equal(requestedModules.has('/vendor/opencc.js'), true);
     await change('layout', 'vertical');
     await page.locator('article.novel.vertical').waitFor();
@@ -137,7 +138,7 @@ try {
     await page.waitForFunction(() => document.querySelector('article[data-section="1"]'));
     await expectText('#reader-chapter', '第 2 节');
     await page.locator('#back').click();
-    console.log('PASS classic MOBI, Taiwan phrases, original/simplified toggle, true RTL scroll, resume, night and pure black');
+    console.log('PASS classic MOBI, generic Traditional Chinese, original/simplified toggle, true RTL scroll, resume, night and pure black');
 
     const inputs = (await readdir(fixtures)).filter(name => !name.startsWith('qa-') && /\.(txt|epub|equb|mobi|azw3|cbz|cb7|cbr)$/i.test(name));
     await page.locator('#browser-files').setInputFiles(inputs.map(name => resolve(fixtures, name)));
@@ -273,12 +274,16 @@ try {
     await native.goto('http://127.0.0.1:' + server.address().port);
     await native.waitForFunction(() => window.readyForOpen);
     await native.locator('#library-settings').click();
+    assert.equal(await background(native, '#library'), black);
+    await native.locator('[data-setting="shelfTheme"][data-value="day"]').click();
+    assert.equal(await background(native, '#library'), 'rgb(255, 255, 255)');
     const color = () => native.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--green').trim());
     const initial = await color();
     await native.locator('[data-setting="palette"][data-value="iris"]').click();
     assert.notEqual(await color(), initial);
     await native.locator('#custom-color').fill('#ffff00');
     assert.notEqual(await color(), '#ffff00');
+    await native.locator('[data-setting="shelfTheme"][data-value="black"]').click();
     await native.locator('[data-settings-tab="reading"]').click();
     await native.locator('[data-setting="theme"][data-value="black"]').click();
     const chosen = await color();
@@ -346,6 +351,80 @@ try {
     assert.equal(await delayed.locator('.comic-page img').evaluate(image => image.naturalWidth), 62);
     await delayed.close();
     console.log('PASS delayed and failed page turns retain the last visible page and retry correctly');
+
+    const motion = await browser.newPage({ viewport:{ width:412, height:891 }, isMobile:true, hasTouch:true });
+    motion.setDefaultTimeout(7000);
+    const motionErrors = [];
+    motion.on('pageerror', error => motionErrors.push(error.message));
+    await motion.addInitScript(() => {
+        if (!localStorage.getItem('paper.preferences')) {
+            localStorage.setItem('paper.preferences', JSON.stringify({ script:'taiwan', upscale:'off', comic:'rtl', theme:'paper' }));
+        }
+        window.turns = [];
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function(frames, options) {
+            const animation = animate.call(this, frames, options);
+            if (this.classList.contains('turn-sheet')) {
+                window.turns.push({ effect:this.dataset.effect, end:frames.transform?.at(-1) });
+            }
+            return animation;
+        };
+    });
+    await motion.goto('http://127.0.0.1:' + server.address().port);
+    assert.equal(await background(motion, '#library'), black);
+    await motion.locator('#browser-files').setInputFiles([
+        { name:'测试图册.cbz', mimeType:'application/zip', buffer:cbz },
+        { name:'翻页验收.txt', mimeType:'text/plain', buffer:Buffer.from('软件和网络。'.repeat(1200)) },
+    ]);
+    const chooseEffect = async (kind, effect) => {
+        await motion.locator('#reader-settings').click();
+        await motion.locator('[data-setting="' + kind + 'Turn"][data-value="' + effect + '"]').click();
+        await motion.locator('[data-close="settings"]').click();
+    };
+    await motion.locator('.book-row').filter({ hasText:'测试图册' }).click();
+    await motion.locator('#surface .comic-page img').waitFor();
+    for (const effect of ['cover', 'slide', 'fade', 'depth', 'none']) {
+        await chooseEffect('comic', effect);
+        await motion.evaluate(() => { window.turns.length = 0; window.paperTurn(1); });
+        await motion.waitForFunction(() => document.querySelector('#progress').textContent === '2 / 3');
+        await motion.evaluate(() => window.paperTurn(-1));
+        await motion.waitForFunction(() => document.querySelector('#progress').textContent === '1 / 3');
+        const turns = await motion.evaluate(() => window.turns);
+        assert.deepEqual(turns.map(turn => turn.effect), effect === 'none' ? [] : [effect, effect]);
+        if (effect === 'slide' || effect === 'cover') {
+            assert.deepEqual(turns.map(turn => turn.end), ['translateX(412px)', 'translateX(-412px)']);
+        }
+    }
+    await motion.locator('#back').click();
+    await motion.locator('.book-row').filter({ hasText:'翻页验收' }).click();
+    await motion.waitForFunction(() => document.querySelector('#surface .novel')?.textContent.includes('軟件和網絡'));
+    assert.notEqual(await background(motion, '#reader'), black);
+    for (const effect of ['cover', 'fade', 'depth', 'none']) {
+        await chooseEffect('novel', effect);
+        const result = await motion.evaluate(() => {
+            const surface = document.querySelector('#surface');
+            window.turns.length = 0;
+            window.paperTurn(1);
+            const offset = surface.scrollLeft;
+            window.paperTurn(-1);
+            return [offset, surface.scrollLeft, window.turns.map(turn => turn.effect)];
+        });
+        assert.deepEqual(result, [412, 0, effect === 'none' ? [] : [effect, effect]]);
+    }
+    await chooseEffect('novel', 'depth');
+    await motion.emulateMedia({ reducedMotion:'reduce' });
+    await motion.evaluate(() => window.paperTurn(1));
+    assert.equal(await motion.locator('.turn-sheet').count(), 0);
+    await motion.locator('#back').click();
+    await motion.reload();
+    await motion.locator('#library-settings').click();
+    await motion.locator('[data-settings-tab="reading"]').click();
+    for (const [key, value] of [['script','traditional'], ['comicTurn','none'], ['novelTurn','depth']]) {
+        assert.equal(await motion.locator('[data-setting="' + key + '"][aria-pressed="true"]').getAttribute('data-value'), value);
+    }
+    assert.deepEqual(motionErrors, []);
+    await motion.close();
+    console.log('PASS RTL comic effects, rapid reversal, novel effects, reduced motion, shelf theme and old preference migration');
 
     const catalog = await browser.newPage({ viewport:{ width:390, height:844 }, isMobile:true, hasTouch:true });
     const catalogErrors = [];

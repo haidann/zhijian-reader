@@ -169,11 +169,13 @@ h1,h2,h3,p { margin:0; }
 .comic-spread { width:100%; height:100%; display:flex; align-items:center; justify-content:center; }
 .comic-spread img { flex:0 1 auto; max-width:50%; max-height:100%; min-width:0; margin:0; }
 .comic-page.spread.zoomed .comic-spread { width:max-content; height:auto; }
-.comic-page.turn-next:not(.zoomed) img { animation:page-next .16s ease-out; }
-.comic-page.turn-previous:not(.zoomed) img { animation:page-previous .16s ease-out; }
-@keyframes page-next { from { transform:translateX(8px); } to { transform:translateX(0); } }
-@keyframes page-previous { from { transform:translateX(-8px); } to { transform:translateX(0); } }
-@media (prefers-reduced-motion:reduce) { .comic-page.turn-next img,.comic-page.turn-previous img { animation:none; } }
+.turn-sheet,.turn-scroll { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+.turn-sheet { background:var(--paper); }
+.turn-sheet[data-effect=cover] { box-shadow:0 0 22px #0005; }
+.turn-sheet[data-effect=depth] { box-shadow:0 0 35px #0004; }
+.turn-scroll.vertical { direction:rtl; --column-gutter:20px; }
+.turn-sheet.comic-surface { background:var(--comic-background); }
+.turn-sheet.comic-surface img { position:absolute; object-fit:contain; }
 .strip { position:relative; color:#eee; min-height:100%; }
 .strip figure { min-height:140px; margin:0; display:grid; align-items:center; }
 .strip figure img { width:100%; height:100%; object-fit:contain; }
@@ -270,6 +272,7 @@ fieldset { padding:0; border:0; margin:10px 0 16px; }
 legend,#bookmarks-heading { font-size:.86rem; font-weight:720; color:var(--muted); margin:0 0 7px; }
 .choices { display:flex; flex-wrap:wrap; gap:5px; }
 .choices button { border:1px solid var(--line); border-radius:9px; padding-inline:9px; min-height:42px; font-size:.85rem; }
+.turn-choices button { flex:1; padding-inline:4px; white-space:nowrap; }
 .choices [aria-pressed=true] { color:var(--green); border-color:var(--green); background:var(--highlight); font-weight:700; }
 .slider { display:flex; align-items:center; gap:7px; min-height:43px; font-size:.85rem; }
 .slider input { flex:1; min-width:0; accent-color:var(--green); }
