@@ -143,6 +143,9 @@ h1,h2,h3,p { margin:0; }
 #reader-message { position:absolute; top:45%; left:8%; right:8%; color:var(--muted); text-align:center; line-height:1.55;
     pointer-events:none; }
 .comic-reader #reader-message { color:#ececec; }
+.comic-reader #reader-message:has(button) { background:#111e; padding:12px; border-radius:14px; }
+#reader-message button { display:block; margin:8px auto 0; border:1px solid currentColor;
+    border-radius:10px; padding-inline:24px; pointer-events:auto; }
 .reader-buttons { display:flex; align-items:center; justify-content:space-between; padding:0 7px 2px; }
 .reader-buttons button { font-size:.86rem; font-weight:680; white-space:nowrap; color:var(--green); padding-inline:8px; }
 #progress { font-size:.75rem; color:var(--muted); white-space:nowrap; }
@@ -221,7 +224,7 @@ body.has-navigation #library,#catalog,#downloads { height:calc(100% - var(--app-
 .catalog-entry-text,.catalog-chapter strong { min-width:0; flex:1; overflow-wrap:anywhere; }
 .catalog-entry-text { display:grid; gap:4px; }
 .catalog-entry small,.catalog-chapter small { color:var(--muted); }
-.catalog-cover,.feed-cover { position:relative; width:43px; flex:none; aspect-ratio:3 / 4; overflow:hidden; border-radius:8px;
+.catalog-cover,.feed-cover { position:relative; width:clamp(68px,19vw,88px); flex:none; aspect-ratio:3 / 4; overflow:hidden; border-radius:8px;
     background:var(--highlight); border:1px solid var(--line); display:grid; place-items:center; color:var(--green); font-weight:650; }
 .catalog-cover img,.feed-cover img { position:absolute; inset:0; display:block; width:100%; height:100%; object-fit:cover; }
 .catalog-position { min-width:2ch; font-weight:750; text-align:center; color:var(--green); font-variant-numeric:tabular-nums; }
@@ -233,12 +236,16 @@ body.has-navigation #library,#catalog,#downloads { height:calc(100% - var(--app-
 .feed-section { margin-top:17px; }
 .feed-section header { display:flex; justify-content:space-between; align-items:center; }
 .feed-section h3 { font-size:1.13rem; }
-.feed-rail { display:flex; gap:10px; overflow:auto; scrollbar-width:none; padding-block:4px 10px; }
-.feed-card { flex:0 0 clamp(94px,27vw,128px); width:0; min-width:0; text-align:start;
-    display:flex; flex-direction:column; justify-content:flex-start; gap:7px; padding:0; }
+.feed-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:15px 10px; padding-block:9px; }
+.feed-card { min-width:0; text-align:start; display:flex; flex-direction:column; gap:7px; padding:0; }
+.feed-status { text-align:center; margin:8px 0; font-size:.85rem; }
+.feed-status:empty { display:none; }
+.feed-status .secondary { width:100%; }
+#feed-latest[aria-busy] .feed-grid > .feed-cover { margin-bottom:2.4rem; }
+@media (min-width:560px) { .feed-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 .feed-card strong { font-size:.84rem; line-height:1.34; overflow-wrap:anywhere;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.feed-cover { width:100%; font-size:1.5rem; }
+.feed-cover { width:100%; aspect-ratio:2 / 3; font-size:1.5rem; border-radius:10px; }
 #downloads-summary { margin-bottom:12px; font-size:.87rem; }
 .download-task { display:flex; align-items:center; justify-content:space-between; gap:8px;
     border:1px solid var(--line); border-radius:13px; background:var(--card); padding:10px; margin-bottom:8px; }
@@ -287,6 +294,33 @@ body.reader-open #toast { bottom:calc(102px + env(safe-area-inset-bottom, 0px));
 body.has-navigation:not(.reader-open) #toast { bottom:calc(var(--app-nav-height) + 12px); }
 .dialog-toast { position:sticky; bottom:0; margin-top:8px; padding:9px; border-radius:8px;
     background:var(--highlight); color:var(--green); font-size:.82rem; }
+@media (prefers-reduced-motion:no-preference) {
+    #paper-navigation button,.tabs button,.segmented button,.choices button,.palette-options button,
+    .primary,.secondary,.quiet,.resume-card,.book-row,.feed-card,.catalog-entry {
+        transition:background-color .16s ease, color .16s ease, border-color .16s ease,
+            box-shadow .16s ease, transform .14s ease-out;
+    }
+    :is(.primary,.secondary,.quiet,.feed-card,.palette-options button,.choices button):enabled:active {
+        transform:scale(.965); transition-duration:70ms;
+    }
+    :is(.resume-card,.book-row,.catalog-entry):active { transform:scale(.987); transition-duration:80ms; }
+    #paper-navigation button::after {
+        content:""; position:absolute; left:calc(50% - 8px); bottom:3px; height:3px; width:16px;
+        background:currentColor; border-radius:3px; transform:scaleX(.25); opacity:0;
+        transition:transform .2s ease-out, opacity .14s ease;
+    }
+    #paper-navigation button[aria-current="page"]::after { transform:scaleX(1); opacity:1; }
+    dialog[open]:not(.bottom-sheet) { animation:dialog-in .18s cubic-bezier(.2,.75,.3,1); }
+    dialog[open]::backdrop { animation:backdrop-in .16s ease-out; }
+    #toast:not([hidden]) { animation:toast-in .18s ease-out; }
+    #downloads-count:not([hidden]) { animation:badge-in .18s ease-out; }
+    #settings[open]:not(.bottom-sheet) fieldset:not([hidden]) { animation:options-in .15s ease-out; }
+}
+@keyframes dialog-in { from { transform:translateY(6px) scale(.98); opacity:.65; } }
+@keyframes backdrop-in { from { opacity:0; } }
+@keyframes toast-in { from { transform:translate(-50%,8px); opacity:0; } }
+@keyframes badge-in { from { transform:scale(.75); opacity:0; } }
+@keyframes options-in { from { transform:translateY(4px); opacity:.72; } }
 @media (prefers-reduced-motion:reduce) {
     .reader-header,.reader-footer,#reader.controls-hidden .reader-header,#reader.controls-hidden .reader-footer,
     .comic-dimmer { transition:none; }

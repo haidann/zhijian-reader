@@ -301,7 +301,10 @@ try {
     const waitPage = new Promise(resolve => { releasePage = resolve; });
     let requested;
     const pageRequested = new Promise(resolve => { requested = resolve; });
-    await delayed.route('**/pdf/delayed-pdf/count', route => route.fulfill({ body:'2' }));
+    await delayed.route('**/pdf/delayed-pdf/count', route => route.fulfill({ body:'3' }));
+    let offline = true;
+    await delayed.route('**/pdf/delayed-pdf/2', route => offline
+        ? route.fulfill({ status:503 }) : route.fulfill({ body:pageOne, contentType:'image/png' }));
     await delayed.route('**/pdf/delayed-pdf/0', route => route.fulfill({ body:pageOne, contentType:'image/png' }));
     await delayed.route('**/pdf/delayed-pdf/1', async route => {
         requested();
@@ -317,8 +320,16 @@ try {
     assert.equal(await delayed.locator('.comic-page img').evaluate(image => image.naturalWidth), 62);
     releasePage();
     await delayed.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await delayed.locator('#next').click();
+    await delayed.locator('#reader-message').waitFor();
+    assert.equal(await delayed.locator('#progress').textContent(), '2 / 3');
+    assert.equal(await delayed.evaluate(() => JSON.parse(localStorage.getItem('paper.locations'))['delayed-pdf'].position.index), 1);
+    offline = false;
+    await delayed.getByRole('button', { name:'重试' }).click();
+    await delayed.waitForFunction(() => document.querySelector('#progress').textContent === '3 / 3');
+    assert.equal(await delayed.locator('.comic-page img').evaluate(image => image.naturalWidth), 62);
     await delayed.close();
-    console.log('PASS old page remains visible until delayed next page is decoded');
+    console.log('PASS delayed and failed page turns retain the last visible page and retry correctly');
 
     const catalog = await browser.newPage({ viewport:{ width:390, height:844 }, isMobile:true, hasTouch:true });
     const catalogErrors = [];
@@ -342,6 +353,8 @@ try {
         localStorage.setItem('paper.preferences', JSON.stringify({ upscale:'off', encoding:'big5' }));
         let saved = [];
         const tasks = new Map();
+        window.loadLegacy = () => { saved = [{ ...book, id:'legacy', name:'旧下载.cbz' }]; window.paperLibraryResumed(); };
+        window.advanceTask = () => Object.assign(tasks.get(secondId), { done:2, total:5 });
         window.closedOnline = [];
         window.finishDownload = () => {
             tasks.get(book.id).state = 'completed';
@@ -349,6 +362,7 @@ try {
         };
         window.PaperAndroid = {
             books:() => JSON.stringify(saved),
+            deleteBook:id => { saved = saved.filter(item => item.id !== id); return true; },
             closeCatalog:session => window.closedOnline.push(session),
             catalogTasks:() => JSON.stringify([...tasks.values()]),
             queueCatalog:(type, work, chapter, title, name) => {
@@ -363,7 +377,9 @@ try {
             },
         };
     }, { book:savedChapter, secondId });
-    await catalog.route('**/catalog/**', route => {
+    let releasePopular;
+    const pendingPopular = new Promise(resolve => { releasePopular = resolve; });
+    await catalog.route('**/catalog/**', async route => {
         const url = new URL(route.request().url());
         catalogRequests.push(url.pathname + url.search);
         const manga = url.searchParams.get('type') === 'manga';
@@ -382,6 +398,14 @@ try {
                 : { id:'test-novel', name:'远山小说.txt', format:'txt', online:'novel-session' },
         };
         if (action === 'cover') return route.fulfill({ body:pageOne, contentType:'image/png' });
+        if (action === 'browse' && url.searchParams.get('sort') === 'popular' && !url.searchParams.has('theme')) {
+            await pendingPopular;
+            const offset = Number(url.searchParams.get('offset'));
+            data.browse.items = Array.from({ length:12 }, (_, i) => ({
+                id:'popular-' + (offset + i), name:work + ' ' + (offset + i),
+            }));
+            data.browse.next = offset ? -1 : 12;
+        }
         return route.fulfill({ json:data[action] });
     });
     await catalog.route('**/online/**', route => {
@@ -394,11 +418,53 @@ try {
     await catalog.goto('http://127.0.0.1:' + server.address().port);
     assert.equal(onlineRequests.length, 0);
     assert.equal(catalogRequests.length, 0);
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+        await catalog.emulateMedia({ reducedMotion });
+        const result = await catalog.evaluate(() => {
+            for (const tab of ['downloads', 'library', 'downloads']) {
+                document.querySelector('[data-screen="' + tab + '"]').click();
+            }
+            const motions = document.querySelector('#downloads').getAnimations().length;
+            document.querySelector('[data-screen="library"]').click();
+            document.querySelector('#library-settings').click();
+            const dialog = document.querySelector('#settings');
+            const animation = getComputedStyle(dialog).animationName;
+            dialog.close();
+            return [motions, animation, document.querySelector('main:not([hidden])').id];
+        });
+        assert.deepEqual(result, reducedMotion === 'reduce' ? [0, 'none', 'library'] : [1, 'dialog-in', 'library']);
+    }
+    await catalog.emulateMedia({ reducedMotion:'no-preference' });
+    await catalog.evaluate(() => window.loadLegacy());
+    await catalog.locator('[data-screen="downloads"]').click();
+    await catalog.locator('.download-task').getByText('移除').click();
+    await catalog.locator('#remove-book [value="remove"]').click();
+    await catalog.getByText('没有符合条件的下载任务。').waitFor({ timeout:2500 });
+    const homeStart = performance.now();
     await catalog.locator('[data-screen="home"]').click();
     await catalog.getByRole('heading', { name:'最近更新' }).waitFor();
     await catalog.getByRole('heading', { name:'人气推荐' }).waitFor();
     await catalog.waitForFunction(() => document.querySelector('.feed-cover img')?.naturalWidth === 62);
-    await catalog.getByRole('button', { name:'人气推荐更多' }).click();
+    console.log('PASS first home cover while the popular request is blocked (mock, ms)', Math.round(performance.now() - homeStart));
+    releasePopular();
+    await catalog.getByRole('button', { name:'加载更多人气推荐' }).click();
+    await catalog.locator('#feed-popular .feed-card').nth(23).waitFor();
+    const grid = await catalog.locator('#feed-popular .feed-grid').evaluate(node => ({
+        overflow:node.scrollWidth - node.clientWidth,
+        width:node.firstChild.offsetWidth,
+        wraps:node.children[3].offsetTop > node.firstChild.offsetTop,
+    }));
+    assert.ok(grid.width >= 110 && grid.wraps && grid.overflow === 0);
+    const scroll = await catalog.locator('#catalog').evaluate(node => {
+        node.scrollTop = 600;
+        node.querySelector('#feed-popular .feed-card').click();
+        return 600;
+    });
+    await catalog.locator('.catalog-chapter').first().waitFor();
+    await catalog.locator('#catalog-back').click();
+    assert.equal(await catalog.locator('#catalog').evaluate(node => node.scrollTop), scroll);
+    assert.equal(await catalog.locator('#feed-popular .feed-card').count(), 24);
+    await catalog.getByRole('button', { name:'最近更新更多' }).click();
     await catalog.locator('.catalog-entry').waitFor();
     await catalog.locator('[data-screen="category"]').click();
     await catalog.locator('#catalog-theme').selectOption('adventure');
@@ -416,12 +482,19 @@ try {
     await catalog.locator('[data-screen="library"]').click();
     assert.equal(await catalog.locator('#import-files').isVisible(), true);
     await catalog.locator('#open-catalog').click();
+    await catalog.locator('#feed-latest .feed-card').first().waitFor();
+    assert.equal(catalogRequests.filter(url => url.includes('/browse?type=manga&sort=latest&offset=0') && !url.includes('theme')).length, 1);
     await catalog.locator('#catalog-keyword').fill('远山');
     await catalog.getByRole('button', { name:'搜索', exact:true }).click();
     await catalog.locator('.catalog-entry').filter({ hasText:'远山漫画' }).click();
     await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
     const widthBeforeEnhancement = await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width);
+    await catalog.evaluate(() => { window.savedCanvas = window.OffscreenCanvas; window.OffscreenCanvas = undefined; });
+    await catalog.locator('#reader-upscale').click();
+    await catalog.getByText(/正在显示原图/).waitFor();
+    assert.equal(await catalog.locator('#reader-upscale').getAttribute('aria-pressed'), 'false');
+    await catalog.evaluate(() => { window.OffscreenCanvas = window.savedCanvas; });
     await catalog.locator('#reader-upscale').click();
     await catalog.waitForFunction(() => document.querySelector('.comic-page img[data-enhanced]')?.naturalWidth === 124);
     assert.equal(await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width), widthBeforeEnhancement);
@@ -450,6 +523,12 @@ try {
     await catalog.locator('#catalog-batch').click();
     await catalog.locator('[data-screen="downloads"]').click();
     assert.equal(await catalog.locator('.download-task').count(), 2);
+    await catalog.evaluate(() => {
+        window.firstAction = document.querySelector('.download-task button');
+        window.advanceTask();
+    });
+    await catalog.getByText(/2 \/ 5/).waitFor({ timeout:3000 });
+    assert.ok(await catalog.evaluate(() => window.firstAction.isConnected));
     await catalog.locator('.download-task').filter({ hasText:'第 2 章' }).getByRole('button', { name:'取消' }).click();
     await catalog.locator('[data-download-filter="other"]').click();
     await catalog.locator('.download-task').getByRole('button', { name:'重试' }).click();
@@ -470,6 +549,20 @@ try {
     await catalog.locator('#back').click();
     assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session', 'novel-session']);
     await catalog.getByText('需书源授权').waitFor();
+    let releasePreview;
+    const pendingPreview = new Promise(resolve => { releasePreview = resolve; });
+    await catalog.route('**/catalog/preview?**', async route => {
+        await pendingPreview;
+        await route.fulfill({ json:{ id:'late', name:'迟到的小说.txt', format:'txt', online:'late' } });
+    });
+    const started = catalog.waitForRequest('**/catalog/preview?**');
+    await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
+    await started;
+    await catalog.evaluate(book => window.paperExternalOpen(book), savedChapter);
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    releasePreview();
+    await catalog.waitForLoadState('networkidle');
+    assert.equal(await catalog.locator('#reader-title').textContent(), '远山漫画 · 第 1 话');
     assert.deepEqual(catalogErrors, []);
     await catalog.close();
     console.log('PASS home, categories, ranks, online GPU upscaling in three modes, batch download controls and offline resume');

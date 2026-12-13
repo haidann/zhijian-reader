@@ -314,7 +314,7 @@ public final class MainActivity extends Activity {
                 return pdfResource(library.file(segments.get(1), "content"), segments.get(2));
             }
             if ("catalog".equals(route) && segments.size() == 2) {
-                if ("cover".equals(segments.get(1))) return catalogContent(CopyCatalog.cover(uri.getQueryParameter("url")));
+                if ("cover".equals(segments.get(1))) return catalogContent(catalog.cover(uri.getQueryParameter("url")));
                 return catalogQuery(segments.get(1), uri);
             }
             if ("online".equals(route) && segments.size() == 3) {
@@ -533,6 +533,7 @@ public final class MainActivity extends Activity {
     }
 
     private void releaseReaderCaches() {
+        catalog.releaseCovers();
         pdfPages.release();
         if (web != null) web.evaluateJavascript("window.paperReleaseCaches?.()", null);
     }

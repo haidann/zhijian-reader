@@ -474,8 +474,10 @@ export class Reader {
             return;
         }
         const renderId = ++this.draw;
+        const requestedPage = this.index;
         this.busy = true;
         this.notify();
+        let failed = false;
         try {
             if (this.isNovel) {
                 await this.drawNovel(renderId, this.index, this.ratio, target);
@@ -487,11 +489,24 @@ export class Reader {
             } else if (this.isStrip) this.drawStrip(renderId);
             else await this.drawPage(renderId, this.index);
         } catch (error) {
-            if (this.draw === renderId) this.failure(error, '这一页读取失败，可以尝试跳到下一页。');
+            if (this.draw !== renderId) return;
+            failed = true;
+            const pagedComic = !this.isNovel && !this.isStrip;
+            if (pagedComic && surface.querySelector('.comic-page img') && this.displayedPage !== null) {
+                this.index = this.displayedPage;
+            }
+            this.failure(error, '这一页读取失败，请重试或跳页。');
+            if (pagedComic) {
+                if (!surface.querySelector('.comic-page img')) surface.replaceChildren();
+                const retry = nodeWithText('button', '重试');
+                retry.type = 'button';
+                retry.onclick = () => this.show(requestedPage);
+                byId('reader-message').append(retry);
+            }
         } finally {
             if (this.draw === renderId) {
                 this.busy = false;
-                this.persist(true);
+                if (!failed) this.persist(true);
             }
         }
     }
@@ -686,7 +701,7 @@ export class Reader {
         const following = index + indexes.length;
         this.keepPagedImages([...indexes, following]);
         if (following < this.count) this.image(following).catch(() => {});
-        if (this.prefs.upscale === 'anime4k' && !this.upscaleUnavailable)
+        if (this.prefs.upscale === 'anime4k')
             this.enhancePage(images[0], renderId, images[1]);
     }
 
@@ -714,7 +729,6 @@ export class Reader {
         this.stopEnhancement = stop;
         try {
             if (!window.Worker || !window.createImageBitmap || !window.OffscreenCanvas) {
-                this.upscaleUnavailable = true;
                 this.onUpscaleUnavailable?.();
                 return stop();
             }
@@ -729,7 +743,6 @@ export class Reader {
             worker.onmessage = async event => {
                 stop();
                 if (event.data.error?.includes('GPU unavailable')) {
-                    this.upscaleUnavailable = true;
                     this.onUpscaleUnavailable?.();
                 }
                 const canEnhance = () => this.prefs.upscale === 'anime4k' && this.draw === renderId
@@ -853,7 +866,7 @@ export class Reader {
                 this.persist();
             }
             const entry = this.stripImages.get(index);
-            if (entry && !entry.enhancedURL && !this.stopEnhancement && this.prefs.upscale === 'anime4k' && !this.upscaleUnavailable)
+            if (entry && !entry.enhancedURL && !this.stopEnhancement && this.prefs.upscale === 'anime4k')
                 this.enhancePage(entry.figure.firstElementChild, this.draw);
         }
         const page = wanted.find(value => !this.stripImages.has(value) && !this.stripFailed.has(value));

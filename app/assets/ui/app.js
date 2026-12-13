@@ -79,6 +79,7 @@ let settingsTab = 'general';
 let outline = [];
 let importBatch;
 let typographyPreview;
+let upscaleUnavailable = false;
 
 function showReaderControls() {
     element('reader').classList.remove('controls-hidden');
@@ -149,6 +150,10 @@ const reader = new Reader((book, position, novel, fraction, immediate) => {
     if (reader.isSpread) exitSpread();
     else openDialog('spread-choice');
 }, () => {
+    // Fall back for this session. The user can retry if the GPU becomes available.
+    upscaleUnavailable = true;
+    reader.settings(bookPrefs());
+    applySettings();
     toast('当前设备暂不支持轻量超分，正在显示原图');
 });
 window.paperReleaseCaches = () => reader.releaseCaches();
@@ -362,7 +367,8 @@ function catalogText(item) { return item?.format === 'txt' && (item.online || it
 
 function bookPrefs() {
     const comic = locations[active?.id]?.view ?? (active?.strip && prefs.comic === 'auto' ? 'scroll' : prefs.comic);
-    return { ...prefs, comic, encoding:catalogText(active) ? 'utf-8' : prefs.encoding };
+    return { ...prefs, comic, upscale:upscaleUnavailable ? 'off' : prefs.upscale,
+        encoding:catalogText(active) ? 'utf-8' : prefs.encoding };
 }
 
 function setComicView(view, position = reader.position()) {
@@ -401,7 +407,7 @@ function applySettings() {
         else if (active) group.hidden = scope !== 'reading' && scope !== (reader.isNovel ? 'novel' : 'comic');
         else group.hidden = (scope === 'general') !== (settingsTab === 'general');
     }
-    const selected = active ? bookPrefs() : prefs;
+    const selected = active ? bookPrefs() : { ...prefs, upscale:upscaleUnavailable ? 'off' : prefs.upscale };
     for (const choice of document.querySelectorAll('[data-setting]'))
         choice.setAttribute('aria-pressed', String(selected[choice.dataset.setting] === choice.dataset.value));
     for (const toggle of document.querySelectorAll('[data-toggle]')) toggle.checked = Boolean(prefs[toggle.dataset.toggle]);
@@ -419,10 +425,11 @@ function applySettings() {
 function updateUpscaleControl() {
     const button = element('reader-upscale');
     button.hidden = !active?.online || NOVELS.has(active.format);
-    button.setAttribute('aria-pressed', String(prefs.upscale === 'anime4k'));
+    button.setAttribute('aria-pressed', String(!upscaleUnavailable && prefs.upscale === 'anime4k'));
 }
 
 function updateSetting(key, value, position) {
+    if (key === 'upscale') upscaleUnavailable = false;
     if (active && key === 'comic' && !reader.isNovel) {
         if (value === 'single' && reader.isSpread) return exitSpread();
         return setComicView(value);
@@ -916,7 +923,7 @@ document.addEventListener('keydown', event => {
     }
 });
 
-element('reader-upscale').onclick = () => updateSetting('upscale', prefs.upscale === 'anime4k' ? 'off' : 'anime4k');
+element('reader-upscale').onclick = () => updateSetting('upscale', bookPrefs().upscale === 'anime4k' ? 'off' : 'anime4k');
 
 const catalogUI = onlineCatalog(bridge, {
     openBook,

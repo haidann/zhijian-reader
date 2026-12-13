@@ -33,6 +33,16 @@ export function downloadPanel(bridge, callbacks) {
 
     function read(book) { callbacks.openBook({ ...book, fromCatalog:true }); }
 
+    function updateProgress(row, task) {
+        const progress = row.querySelector('progress');
+        row.querySelector('p').textContent = task.error || statusText[task.state]
+            + (progress && task.total ? ' · ' + task.done + ' / ' + task.total : '');
+        if (progress && task.total) {
+            progress.max = task.total;
+            progress.value = task.done;
+        }
+    }
+
     function render() {
         if (panel.hidden) return;
         const rows = new Map(tasks);
@@ -53,15 +63,14 @@ export function downloadPanel(bridge, callbacks) {
                     || filter === 'other' && (isPending || completed)) continue;
             const row = document.createElement('li');
             row.className = 'download-task';
+            row.dataset.task = task.id;
             const details = document.createElement('div');
             const title = task.book ? task.title : task.title + ' · ' + task.name;
             details.append(nodeWithText('strong', title));
-            const progressText = task.error || statusText[task.state] + (task.total && isPending ? ' · ' + task.done + ' / ' + task.total : '');
-            details.append(nodeWithText('p', progressText));
+            details.append(document.createElement('p'));
             if (isPending) {
                 const bar = document.createElement('progress');
                 bar.setAttribute('aria-label', '下载进度');
-                if (task.total) { bar.max = task.total; bar.value = task.done; }
                 details.append(bar);
             }
             const actions = document.createElement('div');
@@ -73,17 +82,22 @@ export function downloadPanel(bridge, callbacks) {
                 actions.append(action('清除记录', () => change(task.id, 'forget')));
             }
             row.append(details, actions);
+            updateProgress(row, task);
             list.append(row);
         }
         if (!list.childElementCount) list.append(nodeWithText('li', '没有符合条件的下载任务。'));
     }
 
-    function sync() {
+    function sync(forceRender = false) {
         clearTimeout(timer);
         if (!supported) return;
         let fresh;
         try { fresh = JSON.parse(bridge.catalogTasks()); }
-        catch { return; }
+        catch {
+            if (forceRender) render();
+            timer = setTimeout(sync, 3000);
+            return;
+        }
         const snapshot = new Map(fresh.map(task => [task.id, task]));
         const completed = fresh.filter(task => task.state === 'completed').map(task => task.id).join(',');
         if (lastSeen !== undefined && lastSeen !== completed) callbacks.refreshLibrary();
@@ -95,7 +109,14 @@ export function downloadPanel(bridge, callbacks) {
         count.hidden = !active;
         count.textContent = active > 99 ? '99+' : String(active);
         if (changed) callbacks.changed();
-        render();
+        if (changed || forceRender) render();
+        else if (!panel.hidden) {
+            // A progress tick must not detach a button between pointerdown and click.
+            for (const row of list.querySelectorAll('.download-task')) {
+                const task = tasks.get(row.dataset.task);
+                if (task && pending.has(task.state)) updateProgress(row, task);
+            }
+        }
         if (active) timer = setTimeout(sync, 850);
     }
 
@@ -117,7 +138,10 @@ export function downloadPanel(bridge, callbacks) {
         task:id => tasks.get(id),
         enqueue(type, work, chapter) { return bridge.queueCatalog(type, work.id, chapter.id, work.name, chapter.name); },
         change,
-        forget(id) { if (supported && tasks.has(id)) change(id, 'forget'); },
-        open() { sync(); render(); },
+        forget(id) {
+            if (supported && tasks.has(id)) change(id, 'forget');
+            else render();
+        },
+        open() { sync(true); },
     };
 }

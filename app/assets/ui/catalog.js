@@ -31,7 +31,14 @@ export function onlineCatalog(bridge, callbacks) {
     const audience = byId('catalog-audience');
     const keyword = byId('catalog-keyword');
     const themes = new Map();
-    const feeds = new Map();
+    const listings = new Map();
+    const visibleCovers = new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+            if (!isIntersecting) continue;
+            visibleCovers.unobserve(target);
+            target.src = target.dataset.src;
+        }
+    }, { root:catalog, rootMargin:'240px' });
     let screen = 'library';
     let mode = 'home';
     let type = 'manga';
@@ -48,6 +55,8 @@ export function onlineCatalog(bridge, callbacks) {
     const selected = new Set();
     let request;
     let suspended = false;
+    let entrance;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     const downloads = downloadPanel(bridge, {
         ...callbacks, changed() { if (mode === 'work' && !catalog.hidden) renderChapters(); },
     });
@@ -55,11 +64,19 @@ export function onlineCatalog(bridge, callbacks) {
     function message(text) { status.textContent = text; }
 
     async function query(action, values, signal) {
-        const response = await fetch(route(action, { type, ...values }), { signal, cache:'no-store' });
+        const url = route(action, { type, ...values });
+        const cached = listings.get(url);
+        if (cached && performance.now() < cached.until) return cached.data;
+        const response = await fetch(url, { signal, cache:'no-store' });
         if (!response.ok) throw new Error('书源请求失败，请检查网络。');
         const data = await response.json();
         if (data.error) throw new Error(data.error);
-        if (signal.aborted && data.online) bridge?.closeCatalog?.(data.online);
+        if (signal?.aborted && data.online) bridge?.closeCatalog?.(data.online);
+        if (!signal?.aborted && action !== 'preview') {
+            listings.delete(url);
+            if (listings.size >= 48) listings.delete(listings.keys().next().value);
+            listings.set(url, { data, until:performance.now() + 90000 });
+        }
         return data;
     }
 
@@ -93,13 +110,26 @@ export function onlineCatalog(bridge, callbacks) {
         for (const tab of tabs) tab.setAttribute('aria-current', tab.dataset.screen === screen ? 'page' : 'false');
     }
 
+    function reveal(direction) {
+        entrance?.cancel();
+        if (reducedMotion.matches || !direction) return;
+        const page = catalog.hidden ? byId(screen) : catalog;
+        entrance = page.animate([
+            { opacity:.78, transform:'translateX(' + Math.sign(direction) * 12 + 'px)' },
+            { opacity:1, transform:'none' },
+        ], { duration:180, easing:'cubic-bezier(.2,.75,.3,1)' });
+    }
+
     function go(page) {
         request?.abort();
+        const direction = tabs.findIndex(tab => tab.dataset.screen === page)
+            - tabs.findIndex(tab => tab.dataset.screen === screen);
         screen = page;
         suspended = false;
         pane();
         if (page === 'downloads') downloads.open();
         else if (page !== 'library') enter(page);
+        reveal(direction);
     }
 
     function setMode() {
@@ -122,9 +152,10 @@ export function onlineCatalog(bridge, callbacks) {
         if (item.cover) {
             const img = new Image();
             img.alt = '';
-            img.loading = 'lazy';
-            img.src = route('cover', { url:item.cover });
+            img.decoding = 'async';
+            img.dataset.src = route('cover', { url:item.cover });
             img.onerror = () => img.remove();
+            visibleCovers.observe(img);
             cover.append(img);
         }
         return cover;
@@ -148,58 +179,93 @@ export function onlineCatalog(bridge, callbacks) {
 
     function renderWorks() {
         setMode();
+        visibleCovers.disconnect();
         list.replaceChildren(...works.map(workRow));
         more.hidden = nextWorks < 0;
         message(works.length ? '' : mode === 'search' ? '没有搜到相关作品。' : '这个列表暂时没有作品。');
     }
 
-    function renderHome(feedsForType) {
-        setMode();
+    function renderFeed(key, data, append = false) {
+        const section = byId('feed-' + key);
+        const grid = section.querySelector('.feed-grid');
+        if (!append) grid.replaceChildren();
+        const items = key === 'latest' ? data.items.slice(0, 6) : data.items;
+        const ids = new Set(Array.from(grid.children, card => card.dataset.work));
+        const before = grid.childElementCount;
+        for (const item of items) {
+            if (ids.has(item.id)) continue;
+            ids.add(item.id);
+            const card = button('', () => openWork(item), 'feed-card');
+            card.dataset.work = item.id;
+            card.append(makeCover(item, 'feed-cover'), nodeWithText('strong', item.name));
+            grid.append(card);
+        }
+        const footer = section.querySelector('.feed-status');
+        footer.replaceChildren();
+        if (!grid.childElementCount) footer.textContent = '暂时没有作品。';
+        else if (key === 'popular' && data.next >= 0 && grid.childElementCount > before) {
+            footer.append(button('加载更多人气推荐', () => loadFeed(key, data.next), 'secondary'));
+        }
+    }
+
+    async function loadFeed(key, offset = 0) {
+        const signal = request.signal;
+        const section = byId('feed-' + key);
+        const footer = section.querySelector('.feed-status');
+        section.dataset.pending = offset;
+        footer.textContent = '正在加载…';
+        try {
+            const data = await query('browse', { sort:key, offset }, signal);
+            if (!signal.aborted) renderFeed(key, data, offset > 0);
+        } catch {
+            if (signal.aborted) return;
+            if (!offset) section.querySelector('.feed-grid').replaceChildren();
+            footer.replaceChildren('加载失败，', button('重试', () => loadFeed(key, offset)));
+        } finally {
+            if (!signal.aborted) {
+                section.removeAttribute('aria-busy');
+                delete section.dataset.pending;
+            }
+        }
+    }
+
+    function loadHome() {
+        visibleCovers.disconnect();
+        request = new AbortController();
+        message('');
         list.replaceChildren();
         more.hidden = true;
         const home = byId('catalog-home');
         home.replaceChildren();
         for (const [key, title] of Object.entries(sections)) {
-            if (!feedsForType[key]?.length) continue;
             const section = document.createElement('section');
             section.className = 'feed-section';
+            section.id = 'feed-' + key;
+            section.setAttribute('aria-busy', 'true');
             const top = document.createElement('header');
-            const moreButton = button('更多', () => { feed = key; enter('feed'); });
-            moreButton.setAttribute('aria-label', title + '更多');
-            top.append(nodeWithText('h3', title), moreButton);
-            section.append(top);
-            const rail = document.createElement('div');
-            rail.className = 'feed-rail';
-            for (const item of feedsForType[key].slice(0, 8)) {
-                const card = button('', () => openWork(item), 'feed-card');
-                card.append(makeCover(item, 'feed-cover'), nodeWithText('strong', item.name));
-                rail.append(card);
+            top.append(nodeWithText('h3', title));
+            if (key === 'latest') {
+                const moreButton = button('更多', () => { feed = key; enter('feed'); reveal(1); });
+                moreButton.setAttribute('aria-label', title + '更多');
+                top.append(moreButton);
             }
-            section.append(rail);
+            const grid = document.createElement('div');
+            grid.className = 'feed-grid';
+            if (key === 'latest') {
+                for (let i = 0; i < 6; i++) {
+                    const placeholder = document.createElement('span');
+                    placeholder.className = 'feed-cover';
+                    placeholder.setAttribute('aria-hidden', 'true');
+                    grid.append(placeholder);
+                }
+            }
+            const footer = document.createElement('div');
+            footer.className = 'feed-status muted';
+            footer.setAttribute('role', 'status');
+            section.append(top, grid, footer);
             home.append(section);
+            loadFeed(key);
         }
-        message(home.childElementCount ? '' : '首页暂时没有可用作品。');
-    }
-
-    function loadHome() {
-        const cached = feeds.get(type);
-        if (cached) return renderHome(cached);
-        byId('catalog-home').replaceChildren();
-        list.replaceChildren();
-        more.hidden = true;
-        const keys = Object.keys(sections);
-        load(async signal => {
-            const output = {};
-            const results = await Promise.allSettled(keys.map(sort => query('browse', { sort }, signal)));
-            results.forEach((result, index) => {
-                if (result.status === 'fulfilled') output[keys[index]] = result.value.items;
-            });
-            if (!Object.keys(output).length) throw new Error('书源暂不可用，请检查网络。');
-            return output;
-        }, data => {
-            if (Object.keys(data).length === keys.length) feeds.set(type, data);
-            renderHome(data);
-        }, '正在加载首页…');
     }
 
     function syncFilters(items) {
@@ -217,7 +283,7 @@ export function onlineCatalog(bridge, callbacks) {
         }));
     }
 
-    function loadWorks(offset = 0, includeThemes = false) {
+    function loadWorks(offset = 0) {
         const action = mode === 'search' ? 'search' : mode === 'rank' ? 'rank' : 'browse';
         const params = action === 'search' ? { q:term, offset } : action === 'rank' ? { period, audience:audience.value, offset }
             : { sort:mode === 'feed' ? feed : order.value, theme:mode === 'category' ? theme.value : '', offset };
@@ -226,17 +292,7 @@ export function onlineCatalog(bridge, callbacks) {
             nextWorks = -1;
             renderWorks();
         }
-        load(async signal => {
-            const entries = query(action, params, signal);
-            if (!includeThemes) return { results:await entries };
-            const [results, choices] = await Promise.allSettled([entries, query('themes', {}, signal)]);
-            if (results.status === 'rejected') throw results.reason;
-            return { results:results.value, choices:choices.value?.items };
-        }, ({ results, choices }) => {
-            if (choices) {
-                themes.set(type, choices);
-                syncFilters(choices);
-            }
+        load(signal => query(action, params, signal), results => {
             const ids = new Set(works.map(item => item.id));
             const additional = results.items.filter(item => !ids.has(item.id));
             works.push(...additional);
@@ -253,8 +309,17 @@ export function onlineCatalog(bridge, callbacks) {
         catalog.scrollTop = 0;
         if (page === 'home') return loadHome();
         if (page === 'rank') renderPeriods();
-        if (page === 'category') syncFilters(themes.get(type) || []);
-        loadWorks(0, page === 'category' && !themes.has(type));
+        if (page === 'category') {
+            syncFilters(themes.get(type) || []);
+            if (!themes.has(type)) {
+                const requestedType = type;
+                query('themes', {}).then(data => {
+                    themes.set(requestedType, data.items);
+                    if (mode === 'category' && type === requestedType && !theme.value) syncFilters(data.items);
+                }).catch(() => { /* The unfiltered list is still usable. */ });
+            }
+        }
+        loadWorks();
     }
 
     function openWork(item) {
@@ -271,6 +336,7 @@ export function onlineCatalog(bridge, callbacks) {
         byId('catalog-summary').textContent = '';
         byId('catalog-group-label').hidden = true;
         renderChapters();
+        reveal(1);
         load(signal => query('detail', { work:item.id }, signal), data => {
             work.name = data.name || work.name;
             byId('catalog-work-title').textContent = work.name;
@@ -358,11 +424,24 @@ export function onlineCatalog(bridge, callbacks) {
             request?.abort();
             mode = previous.mode;
             work = null;
-            if (mode === 'home') { setMode(); loadHome(); }
-            else renderWorks();
+            if (mode === 'home') {
+                // Keep appended recommendations and restart only interrupted requests.
+                setMode();
+                list.replaceChildren();
+                more.hidden = true;
+                message('');
+                request = new AbortController();
+                for (const key of Object.keys(sections)) {
+                    const pendingOffset = byId('feed-' + key).dataset.pending;
+                    if (pendingOffset !== undefined) loadFeed(key, Number(pendingOffset));
+                }
+            } else renderWorks();
             catalog.scrollTop = previous.scroll;
-        } else if (screen === 'home' && mode !== 'home') enter('home');
-        else go('library');
+            reveal(-1);
+        } else if (screen === 'home' && mode !== 'home') {
+            enter('home');
+            reveal(-1);
+        } else go('library');
         return true;
     }
 
@@ -396,7 +475,12 @@ export function onlineCatalog(bridge, callbacks) {
     pane();
     return {
         go, back, downloads,
-        suspend() { suspended = true; pane(); },
+        suspend() {
+            entrance?.cancel();
+            request?.abort();
+            suspended = true;
+            pane();
+        },
         resume() {
             suspended = false;
             pane();

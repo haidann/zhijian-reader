@@ -2,6 +2,7 @@ package io.github.haidann.zhijian;
 
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.util.LruCache;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -35,6 +36,11 @@ final class CopyCatalog {
     private static final int MAX_TEXT = 16 * 1024 * 1024;
     private static final BooleanSupplier CONTINUE = () -> false;
     private final Map<String, Chapter> sessions = new LinkedHashMap<>();
+    private final LruCache<String, Data> covers = new LruCache<String, Data>(10 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, Data data) { return data.bytes.length; }
+    };
+    private static volatile int mangaHost;
+    private static volatile int novelHost;
 
     static final class Data {
         final byte[] bytes;
@@ -197,9 +203,16 @@ final class CopyCatalog {
         return imageData(bytes);
     }
 
-    static Data cover(String url) throws IOException {
-        return imageData(request(verifiedCdn(url), false, 2 * 1024 * 1024, CONTINUE));
+    Data cover(String url) throws IOException {
+        URL endpoint = verifiedCdn(url);
+        Data cached = covers.get(url);
+        if (cached != null) return cached;
+        Data result = imageData(request(endpoint, false, 2 * 1024 * 1024, CONTINUE));
+        covers.put(url, result);
+        return result;
     }
+
+    void releaseCovers() { covers.evictAll(); }
 
     private static Data imageData(byte[] bytes) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();
@@ -271,13 +284,19 @@ final class CopyCatalog {
         Uri.Builder builder = Uri.parse(path).buildUpon().appendQueryParameter("platform", "3");
         for (int i = 0; i < params.length; i += 2) builder.appendQueryParameter(params[i], params[i + 1]);
         IOException failure = null;
-        for (String host : manga ? COMIC_API : API) {
+        String[] hosts = manga ? COMIC_API : API;
+        int preferred = manga ? mangaHost : novelHost;
+        for (int attempt = 0; attempt < hosts.length; attempt++) {
+            int index = (preferred + attempt) % hosts.length;
+            String host = hosts[index];
             try {
                 byte[] bytes = request(new URL("https://" + host + builder.build()), true, 4 * 1024 * 1024, CONTINUE);
                 JSONObject data = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 int code = data.optInt("code");
                 if (code == 401 || code == 403) throw new Locked();
                 if (code != 200 || data.optJSONObject("results") == null) throw new IOException("书源暂时未返回内容。");
+                if (manga) mangaHost = index;
+                else novelHost = index;
                 return data.getJSONObject("results");
             } catch (Locked error) {
                 throw error;
