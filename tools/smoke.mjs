@@ -25,6 +25,22 @@ const server = createServer(async (request, response) => {
         response.writeHead(404).end();
     }
 });
+
+async function checkMenuTap(tab) {
+    const result = await tab.locator('#surface').evaluate(surface => {
+        const reader = document.querySelector('#reader');
+        const hidden = () => reader.classList.contains('controls-hidden');
+        const before = hidden();
+        const tap = () => surface.dispatchEvent(new MouseEvent('click', {
+            bubbles:true, detail:1, clientX:innerWidth / 2, clientY:innerHeight / 2,
+        }));
+        tap();
+        const changed = hidden() !== before;
+        tap();
+        return changed && hidden() === before;
+    });
+    assert.ok(result, 'Center taps must toggle controls synchronously');
+}
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 let browser;
 try {
@@ -489,6 +505,7 @@ try {
     await catalog.locator('.catalog-entry').filter({ hasText:'远山漫画' }).click();
     await catalog.getByRole('button', { name:'在线阅读', exact:true }).first().click();
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 62);
+    await checkMenuTap(catalog);
     const widthBeforeEnhancement = await catalog.locator('.comic-page img').evaluate(image => image.getBoundingClientRect().width);
     await catalog.evaluate(() => { window.savedCanvas = window.OffscreenCanvas; window.OffscreenCanvas = undefined; });
     await catalog.locator('#reader-upscale').click();
@@ -509,8 +526,21 @@ try {
     await comicMode('spread-rtl');
     await catalog.waitForFunction(() => document.querySelectorAll('.comic-spread img[data-enhanced]').length === 2);
     assert.ok(await catalog.locator('.comic-spread img').evaluateAll(images => images.some(image => image.naturalHeight >= 4094)));
+    await checkMenuTap(catalog);
+    await catalog.locator('#surface').dblclick({ position:{ x:165, y:400 } });
+    const zoomedPage = () => catalog.locator('.comic-page.zoomed').evaluate(frame => [
+        frame.scrollWidth, frame.scrollHeight, frame.parentNode.scrollLeft, frame.parentNode.scrollTop,
+    ]);
+    const beforeSwitch = await zoomedPage();
+    await catalog.locator('#reader-upscale').click();
+    await catalog.waitForFunction(() => !document.querySelector('.comic-spread img[data-enhanced]'));
+    assert.deepEqual(await zoomedPage(), beforeSwitch);
+    await catalog.locator('#reader-upscale').click();
+    await catalog.waitForFunction(() => document.querySelectorAll('.comic-spread img[data-enhanced]').length === 2);
+    assert.deepEqual(await zoomedPage(), beforeSwitch);
     await comicMode('scroll');
     await catalog.waitForFunction(() => document.querySelector('.strip img[data-enhanced]'));
+    await checkMenuTap(catalog);
     await catalog.locator('#reader-upscale').click();
     await catalog.waitForFunction(() => document.querySelector('.strip img') && !document.querySelector('.strip img[data-enhanced]'));
     await comicMode('single');
@@ -581,7 +611,7 @@ try {
     await controls.waitForFunction(() => document.querySelector('#reader').classList.contains('controls-hidden'), null, { timeout:7000 });
     assert.equal(await controls.locator('#surface').evaluate(node => node.clientHeight), height);
     await controls.locator('#surface').tap({ position:{ x:206, y:400 } });
-    await controls.waitForFunction(() => !document.querySelector('#reader').classList.contains('controls-hidden'));
+    assert.equal(await controls.locator('#reader').evaluate(node => node.classList.contains('controls-hidden')), false);
     await controls.locator('#reader-settings').click();
     await controls.waitForTimeout(5500);
     assert.equal(await controls.locator('#settings').evaluate(node => node.open), true);
@@ -595,8 +625,10 @@ try {
         const rect = image.getBoundingClientRect();
         return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height, width:rect.width };
     });
-    await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
+    await controls.touchscreen.tap(206, 400);
+    await controls.touchscreen.tap(206, 400);
     await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
+    assert.equal(await controls.locator('#reader').evaluate(node => node.classList.contains('controls-hidden')), false);
     const focusAfter = await controls.locator('.comic-page img').evaluate(image => {
         const rect = image.getBoundingClientRect();
         return { x:(206 - rect.left) / rect.width, y:(400 - rect.top) / rect.height, width:rect.width };
@@ -607,13 +639,24 @@ try {
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollWidth > node.clientWidth && node.scrollHeight > node.clientHeight));
     await controls.locator('#surface').evaluate(node => { node.scrollLeft = 80; node.scrollTop = 500; });
     assert.ok(await controls.locator('#surface').evaluate(node => node.scrollLeft > 0 && node.scrollTop > 0));
+    const focusY = () => controls.locator('.comic-page img').evaluate(image => {
+        const rect = image.getBoundingClientRect();
+        return (400 - rect.top) / rect.height;
+    });
+    const beforeRestore = await focusY();
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
+    assert.ok(Math.abs(await focusY() - beforeRestore) < .001, 'Zooming out must preserve the point on a long page');
     const cdp = await controls.context().newCDPSession(controls);
     await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:176, y:380, id:1 }, { x:236, y:380, id:2 }] });
     await cdp.send('Input.dispatchTouchEvent', { type:'touchMove', touchPoints:[{ x:128, y:380, id:1 }, { x:284, y:380, id:2 }] });
     await cdp.send('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
     await controls.waitForFunction(() => document.querySelector('.comic-page.zoomed img'));
     assert.equal(await controls.evaluate(() => visualViewport.scale), 1);
+    await controls.touchscreen.tap(206, 400);
+    assert.ok(await controls.locator('#reader').evaluate(node => node.classList.contains('controls-hidden')),
+        'An immediate new tap after pinch should work');
+    await controls.touchscreen.tap(206, 600);
+    assert.equal(await controls.locator('#reader').evaluate(node => node.classList.contains('controls-hidden')), false);
     await controls.locator('#surface').dblclick({ position:{ x:206, y:400 } });
     const swipe = async (from, to) => {
         await cdp.send('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:206, y:from }] });
@@ -642,6 +685,21 @@ try {
     await controls.locator('#surface').dblclick({ position:{ x:155, y:425 } });
     const zoomPair = await pairWidths();
     assert.ok(zoomPair.every((width, index) => Math.abs(width / fitPair[index] - 1.75) < .02));
+    const checkEdges = () => controls.locator('#surface').evaluate(node => {
+        const images = node.querySelectorAll('.comic-spread img');
+        const viewport = node.getBoundingClientRect();
+        node.scrollLeft = 0;
+        const left = images[0].getBoundingClientRect().left;
+        node.scrollLeft = node.scrollWidth;
+        const right = images[1].getBoundingClientRect().right;
+        return left >= viewport.left - 1 && right <= viewport.right + 1;
+    });
+    assert.ok(await checkEdges(), 'Both outer page edges must be reachable');
+    await controls.setViewportSize({ width:915, height:412 });
+    await controls.waitForFunction(() => document.querySelector('.comic-spread img').getBoundingClientRect().width > 405);
+    assert.ok(await checkEdges());
+    await controls.setViewportSize({ width:412, height:915 });
+    await controls.waitForFunction(() => document.querySelector('.comic-spread img').getBoundingClientRect().width < 365);
     await controls.locator('#surface').dblclick({ position:{ x:155, y:425 } });
     await controls.locator('#next').click();
     await controls.waitForFunction(() => document.querySelector('#progress').textContent === '4 / 4');
@@ -680,6 +738,7 @@ try {
     await interaction.locator('.book-row').filter({ hasText:'庭院长篇' }).click();
     const uiSurface = interaction.locator('#surface');
     await uiSurface.locator('article.horizontal').waitFor();
+    await checkMenuTap(interaction);
     const tap = x => uiSurface.evaluate((node, fraction) => {
         const rect = node.getBoundingClientRect();
         node.dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1,

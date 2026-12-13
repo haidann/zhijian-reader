@@ -73,7 +73,8 @@ let searchTimer;
 let pendingRemoval;
 let externalOpen = 0;
 let controlsTimer;
-let tapTimer;
+let edgeTurnTimer;
+let comicTap;
 let toastNode;
 let settingsTab = 'general';
 let outline = [];
@@ -86,6 +87,17 @@ function showReaderControls() {
     scheduleControls();
 }
 
+function hideReaderControls() {
+    clearTimeout(controlsTimer);
+    cancelSeeking();
+    element('reader').classList.add('controls-hidden');
+}
+
+function cancelComicTap() {
+    clearTimeout(edgeTurnTimer);
+    comicTap = null;
+}
+
 function scheduleControls() {
     clearTimeout(controlsTimer);
     if (!active || document.querySelector('dialog[open]') || element('reader').classList.contains('controls-hidden')) return;
@@ -96,6 +108,7 @@ function scheduleControls() {
 }
 
 function openDialog(id) {
+    cancelComicTap();
     const dialog = element(id);
     if (active) showReaderControls();
     dialog.showModal();
@@ -308,7 +321,7 @@ async function getSource(item) {
 
 async function openBook(item) {
     if (item.damaged) return toast('书库文件损坏，请重新导入。');
-    clearTimeout(tapTimer);
+    cancelComicTap();
     clearTimeout(controlsTimer);
     if (active?.online && active.online !== item.online) bridge?.closeCatalog?.(active.online);
     active = item;
@@ -337,7 +350,7 @@ function backToShelf() {
     active = null;
     document.body.classList.remove('reader-open');
     clearTimeout(controlsTimer);
-    clearTimeout(tapTimer);
+    cancelComicTap();
     element('reader').classList.remove('comic-reader', 'controls-hidden');
     syncReaderMode();
     element('reader').hidden = true;
@@ -833,34 +846,47 @@ seek.onchange = () => {
 seek.addEventListener('pointercancel', cancelSeeking);
 seek.addEventListener('blur', cancelSeeking);
 element('reader').addEventListener('pointerdown', event => {
-    if (event.target.closest('.reader-header,.reader-footer')) scheduleControls();
+    clearTimeout(edgeTurnTimer);
+    if (event.target.closest('.reader-header,.reader-footer')) {
+        cancelComicTap();
+        scheduleControls();
+    }
 });
+element('surface').addEventListener('pointercancel', cancelComicTap);
 element('surface').addEventListener('click', event => {
-    if (!active || !reader.engine || event.target.closest('a,button')) return;
-    clearTimeout(tapTimer);
-    if (event.detail > 1 || window.getSelection()?.toString()) return;
-    if (reader.lastGesture && performance.now() - reader.lastGesture < 300) return;
+    if (!active || !reader.engine || reader.suppressTap || event.target.closest('a,button')
+            || window.getSelection()?.toString() || document.querySelector('dialog[open]')) return;
+    const previous = comicTap;
+    cancelComicTap();
+    const frame = reader.isNovel || reader.isStrip ? null : event.currentTarget.firstElementChild;
+    const hidden = element('reader').classList.contains('controls-hidden');
+    if (frame && previous?.frame === frame && event.detail === 2) {
+        // Undo the first tap's menu change only when a second tap confirms zoom.
+        if (previous.hidden !== hidden) {
+            if (previous.hidden) hideReaderControls();
+            else showReaderControls();
+        }
+        reader.toggleComicZoom(event.clientX, event.clientY);
+        return;
+    }
+    if (!frame && event.detail > 1) return;
+    if (frame) comicTap = { frame, hidden };
     const bounds = element('surface').getBoundingClientRect();
     const position = (event.clientX - bounds.left) / bounds.width;
-    const item = active;
-    const act = () => {
-        if (active !== item || document.querySelector('dialog[open]')) return;
-        if (position >= .3 && position <= .7) {
-            if (element('reader').classList.contains('controls-hidden')) showReaderControls();
-            else {
-                clearTimeout(controlsTimer);
-                cancelSeeking();
-                element('reader').classList.add('controls-hidden');
-            }
-        } else if (!reader.isStrip && reader.zoom <= 1.02) {
-            const direction = position < .5 ? -1 : 1;
-            reader.step(reader.isReversed ? -direction : direction);
-        }
-    };
-    if (reader.isNovel || reader.isStrip) act();
-    else tapTimer = setTimeout(act, 260);
+    if (position >= .3 && position <= .7) {
+        if (hidden) showReaderControls();
+        else hideReaderControls();
+        return;
+    }
+    if (reader.isStrip || reader.zoom > 1.02) return;
+    const direction = position < .5 ? -1 : 1;
+    const step = reader.isReversed ? -direction : direction;
+    if (reader.isNovel) return reader.step(step);
+    // Only a page turn needs to wait for a possible second tap on the same image.
+    if (frame) edgeTurnTimer = setTimeout(() => {
+        if (frame.isConnected && !reader.suppressTap && reader.zoom <= 1.02) reader.step(step);
+    }, 210);
 });
-element('surface').addEventListener('dblclick', () => clearTimeout(tapTimer));
 for (const dialog of document.querySelectorAll('dialog')) {
     dialog.addEventListener('close', () => {
         const message = dialog.querySelector('.dialog-toast');
