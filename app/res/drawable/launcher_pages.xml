@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Two leaves, with the bookmark cut out so it survives monochrome tinting. -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M52.3,43 Q47,36 34,34 Q31,33.6 31,36.4 L31,61 Q31,63.2 33.4,63.6 Q45,65.2 52.3,72 Z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M55.7,43 Q59.6,38 65,36.4 L65,51.6 L68,48.7 L71,51.6 L71,34.6 L74,34 Q77,33.6 77,36.4 L77,61 Q77,63.2 74.6,63.6 Q63,65.2 55.7,72 Z" />
+    <path android:fillColor="#C2C6D0"
+        android:pathData="M27.8,42 L27.8,63 Q27.8,66 31.1,66.5 Q42,67.8 49,74 Q39,70.6 27.3,70.6 Q24,70.6 24,67.3 L24,45 Q24,42 27.8,42 Z M80.2,42 L80.2,63 Q80.2,66 76.9,66.5 Q66,67.8 59,74 Q69,70.6 80.7,70.6 Q84,70.6 84,67.3 L84,45 Q84,42 80.2,42 Z" />
+</vector>

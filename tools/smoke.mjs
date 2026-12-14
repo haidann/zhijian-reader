@@ -576,6 +576,34 @@ try {
         assert.deepEqual(result, reducedMotion === 'reduce' ? [0, 'none', 'library'] : [1, 'dialog-in', 'library']);
     }
     await catalog.emulateMedia({ reducedMotion:'no-preference' });
+    // A right-hand entrance must never enlarge WebView's layout viewport.
+    // Check the first and intermediate frames, not just the settled screen.
+    for (const width of [360, 390, 412]) {
+        await catalog.setViewportSize({ width, height:844 });
+        const samples = await catalog.evaluate(async () => {
+            const nav = document.getElementById('paper-navigation');
+            const geometry = () => [innerWidth, innerHeight, document.documentElement.scrollWidth,
+                nav.getBoundingClientRect().top, ...Array.from(nav.querySelectorAll('svg'), icon => icon.getBoundingClientRect().top)];
+            const baseline = geometry();
+            const frames = [];
+            for (const target of ['downloads', 'library']) {
+                nav.querySelector('[data-screen="' + target + '"]').click();
+                const [animation] = document.getElementById(target).getAnimations();
+                animation.pause();
+                for (const fraction of [0, .25, .5, .9]) {
+                    animation.currentTime = animation.effect.getTiming().duration * fraction;
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    frames.push(geometry());
+                }
+                animation.finish();
+            }
+            return { baseline, frames };
+        });
+        assert.equal(samples.baseline[0], width);
+        for (const frame of samples.frames) assert.deepEqual(frame, samples.baseline);
+    }
+    await catalog.setViewportSize({ width:390, height:844 });
+    console.log('PASS stable bottom navigation during forward and reverse transitions at 360/390/412px');
     await catalog.evaluate(() => window.loadLegacy());
     await catalog.locator('[data-screen="downloads"]').click();
     await catalog.locator('.download-task').getByText('移除').click();
