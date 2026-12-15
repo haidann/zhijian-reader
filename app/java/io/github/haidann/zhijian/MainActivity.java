@@ -383,6 +383,20 @@ public final class MainActivity extends Activity {
             if ("pdf".equals(route) && segments.size() == 3) {
                 return pdfResource(library.file(segments.get(1), "content"), segments.get(2));
             }
+            if ("bangumi".equals(route) && segments.size() == 2) {
+                String action = segments.get(1);
+                if ("cover".equals(action)) {
+                    String url = uri.getQueryParameter("url");
+                    byte[] image = BangumiClient.cover(url);
+                    String mime = url.endsWith(".png") ? "image/png" : url.endsWith(".webp") ? "image/webp" : "image/jpeg";
+                    return catalogContent(new CopyCatalog.Data(image, mime));
+                }
+                JSONObject data;
+                if ("search".equals(action)) data = BangumiClient.search(uri.getQueryParameter("title"));
+                else if ("subject".equals(action)) data = BangumiClient.subject(uri.getQueryParameter("id"));
+                else return missing();
+                return catalogContent(new CopyCatalog.Data(data.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), "application/json"));
+            }
             if ("catalog".equals(route) && segments.size() == 2) {
                 if ("cover".equals(segments.get(1))) return catalogContent(catalog.cover(uri.getQueryParameter("url")));
                 return catalogQuery(segments.get(1), uri);
@@ -397,7 +411,7 @@ public final class MainActivity extends Activity {
                     return catalogContent(catalog.page(chapter, Integer.parseInt(selector),
                             () -> catalog.session(segments.get(1)) == null));
             }
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | org.json.JSONException | RuntimeException ignored) {
             return missing();
         }
         return missing();
@@ -654,6 +668,17 @@ public final class MainActivity extends Activity {
             return web == owner && downloads.change(id, action);
         }
         @JavascriptInterface public void closeCatalog(String session) { if (web == owner) catalog.close(session); }
+        @JavascriptInterface public void openBangumi(String id, String section) {
+            if (!BangumiClient.validId(id) || !("comments".equals(section) || "reviews".equals(section))) return;
+            runOnUiThread(() -> {
+                if (web != owner) return;
+                Uri url = Uri.parse("https://bgm.tv/subject/" + id + "/" + section);
+                try { startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)); }
+                catch (android.content.ActivityNotFoundException | SecurityException error) {
+                    Toast.makeText(MainActivity.this, "没有可打开此链接的浏览器", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
         @JavascriptInterface public void cancelImport(int id) {
             runOnUiThread(() -> {
@@ -688,6 +713,7 @@ public final class MainActivity extends Activity {
         }
 
         private int stateLimit(String key) {
+            if (key != null && key.startsWith("paper.bangumi.") && key.length() <= 512) return 64;
             if ("paper.following".equals(key)) return 2 * 1024 * 1024;
             if ("paper.locations".equals(key)) return 512 * 1024;
             return "paper.preferences".equals(key) ? 4096 : 0;

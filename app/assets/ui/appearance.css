@@ -128,6 +128,17 @@ button svg { width:21px; height:21px; stroke:currentColor; fill:none; stroke-wid
 #save-work[aria-pressed=true] { background:var(--card); color:var(--text); }
 #resume-work { width:100%; margin-bottom:16px; border-radius:24px; }
 #catalog-summary { line-height:1.7; }
+.bgm-card { background:var(--card); border:1px solid var(--line); padding:8px 14px; margin:12px 0;
+    border-radius:16px; font-size:.9rem; line-height:1.5; overflow-wrap:anywhere; }
+.bgm-card small { display:block; color:var(--muted); margin:3px 0 6px; }
+.bgm-head,.bgm-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.bgm-card button { flex:none; padding:5px; font-size:.85rem; }
+.bgm-head input { flex:1; min-width:0; background:var(--shell); border:1px solid var(--line); padding:9px; border-radius:10px; }
+.bgm-row { border-top:1px solid var(--line); padding:10px 0; }
+.bgm-row div { flex:1; min-width:0; }
+.bgm-row img { width:48px; height:68px; background:var(--line); object-fit:cover; border-radius:5px; }
+.bgm-summary { margin-top:6px; white-space:pre-line; }
+.bgm-summary:not(.expanded) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
 .sheet-option { display:grid; gap:5px; width:100%; padding:16px 5px; text-align:left; font-weight:650; border-bottom:1px solid var(--line); }
 .sheet-option small { font-size:.8rem; color:var(--muted); font-weight:400; }
 #action-title { overflow-wrap:anywhere; }

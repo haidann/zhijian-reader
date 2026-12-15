@@ -148,6 +148,7 @@
             </div>
             <button id="resume-work" class="secondary" type="button" hidden></button>
             <p id="catalog-summary" class="muted"></p>
+            <section class="bgm-card" id="online-bangumi" aria-label="Bangumi 作品资料" hidden></section>
             <label id="catalog-group-label">章节分组 <select id="catalog-group"></select></label>
             <div id="catalog-selection" class="catalog-selection" hidden>
                 <button id="catalog-select" class="quiet" type="button" aria-pressed="false">多选</button>
@@ -197,6 +198,7 @@
     <dialog id="book-actions" class="bottom-sheet" aria-labelledby="action-title">
         <div class="dialog-heading"><h2 id="action-title"></h2><button class="quiet" data-close="book-actions" type="button">完成</button></div>
         <button class="sheet-option" id="action-open" type="button"></button>
+        <section class="bgm-card" id="local-bangumi" aria-label="Bangumi 作品资料" hidden></section>
         <button class="sheet-option" id="action-remove" type="button">从书架移除</button>
     </dialog>
 
@@ -284,7 +286,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.21</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.22</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">

@@ -1,5 +1,6 @@
 import { nodeWithText } from './formats.js';
 import { downloadPanel } from './downloads.js';
+import { bangumiCard } from './bangumi.js';
 
 const byId = id => document.getElementById(id);
 const route = (action, values) => '/catalog/' + action + '?' + new URLSearchParams(values);
@@ -19,6 +20,7 @@ function button(text, action, style = 'quiet') {
 
 export function onlineCatalog(bridge, callbacks) {
     const catalog = byId('catalog');
+    const bangumi = bangumiCard(byId('online-bangumi'), bridge);
     const navigation = byId('paper-navigation');
     const tabs = Array.from(navigation.querySelectorAll('[data-screen]'));
     const channels = Array.from(byId('catalog-tabs').querySelectorAll('[data-screen]'));
@@ -127,6 +129,7 @@ export function onlineCatalog(bridge, callbacks) {
     }
 
     function go(page) {
+        bangumi.clear();
         request?.abort();
         const direction = tabs.findIndex(tab => tab.dataset.screen === page)
             - tabs.findIndex(tab => tab.dataset.screen === screen);
@@ -312,6 +315,7 @@ export function onlineCatalog(bridge, callbacks) {
     }
 
     function enter(page) {
+        bangumi.clear();
         request?.abort();
         mode = page;
         work = null;
@@ -376,6 +380,7 @@ export function onlineCatalog(bridge, callbacks) {
     }
 
     function openWork(item, fromShelf = false, resume = false) {
+        bangumi.clear();
         previous = { mode, scroll:catalog.scrollTop, fromShelf };
         mode = 'work';
         work = { ...item, shelfId:'copycopy:' + type + ':' + item.id };
@@ -409,6 +414,8 @@ export function onlineCatalog(bridge, callbacks) {
             byId('catalog-group-label').hidden = data.groups.length < 2;
             loadChapters();
         }, '正在加载作品…');
+        const current = work;
+        bangumi.show(current.shelfId, () => current.name);
     }
 
     function updateSelection() {
@@ -485,6 +492,7 @@ export function onlineCatalog(bridge, callbacks) {
     function back() {
         if (screen === 'library') return false;
         if (mode === 'work' && !catalog.hidden) {
+            bangumi.clear();
             request?.abort();
             if (previous.fromShelf) {
                 go('library');

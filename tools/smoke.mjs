@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkBangumi } from './bangumi.test.mjs';
 import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -46,6 +47,7 @@ let browser;
 try {
     browser = await chromium.launch({ executablePath:process.env.PAPER_CHROMIUM, headless:true,
         args:['--disable-background-networking','--disable-component-update'] });
+    await checkBangumi(browser, 'http://127.0.0.1:' + server.address().port);
     const page = await browser.newPage({ viewport:{ width:412, height:915 }, isMobile:true, hasTouch:true });
     page.setDefaultTimeout(9000);
     const fatal = [];

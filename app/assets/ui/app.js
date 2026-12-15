@@ -4,6 +4,7 @@ import { appearance, defaultColor, validColor } from './appearance.js';
 import { shelfCovers } from './shelf-covers.js';
 import { inspectImage } from './image-budget.js';
 import { onlineCatalog } from './catalog.js';
+import { bangumiCard } from './bangumi.js';
 
 const element = id => document.getElementById(id);
 const bridge = window.PaperAndroid;
@@ -349,6 +350,10 @@ function displayShelf() {
     element('sample-book').hidden = items.length !== 0;
 }
 
+const localBangumi = bangumiCard(element('local-bangumi'), bridge);
+element('book-actions').addEventListener('close', () => {
+    if (!element('book-actions').open) localBangumi.clear();
+});
 function bookActions(item) {
     element('action-title').textContent = shelfTitle(item);
     element('action-open').textContent = item.catalogId ? '查看作品目录' : '打开阅读';
@@ -361,6 +366,8 @@ function bookActions(item) {
         requestRemoval(item);
     };
     openDialog('book-actions');
+    if (!item.catalogId) localBangumi.show('local:' + item.id, () => shelfTitle(item));
+    else localBangumi.clear();
 }
 
 function requestRemoval(item) {
