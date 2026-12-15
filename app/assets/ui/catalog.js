@@ -154,7 +154,7 @@ export function onlineCatalog(bridge, callbacks) {
         byId('catalog-home').hidden = mode !== 'home';
         byId('catalog-back').hidden = !['work','feed','search'].includes(mode);
         byId('catalog-title').textContent = mode === 'feed' ? sections[feed]
-            : mode === 'work' ? (type === 'manga' ? '漫画目录' : '轻小说目录') : names[mode];
+            : mode === 'work' ? (type === 'manga' ? '漫画详情' : '轻小说详情') : names[mode];
     }
 
     function makeCover(item, style) {
@@ -341,8 +341,16 @@ export function onlineCatalog(bridge, callbacks) {
         const saved = callbacks.saved(work.shelfId);
         saveButton.textContent = saved ? '✓ 已加入书架' : '＋ 加入书架';
         saveButton.setAttribute('aria-pressed', String(Boolean(saved)));
-        resumeButton.hidden = !lastChapter;
-        resumeButton.textContent = lastChapter ? '继续阅读 · ' + lastChapter.name : '';
+        updateReadingAction();
+    }
+
+    function firstReadable() {
+        return chapters.find(item => !item.locked || callbacks.lookup(item.bookId));
+    }
+
+    function updateReadingAction() {
+        resumeButton.disabled = !lastChapter && !firstReadable();
+        resumeButton.textContent = lastChapter ? '继续阅读 · ' + lastChapter.name : '开始阅读';
     }
 
     saveButton.onclick = () => {
@@ -368,7 +376,14 @@ export function onlineCatalog(bridge, callbacks) {
         if (saved) readChapter(lastChapter, saved);
         else openChapter(lastChapter);
     }
-    resumeButton.onclick = continueChapter;
+    resumeButton.onclick = () => {
+        if (lastChapter) return continueChapter();
+        const first = firstReadable();
+        if (!first) return;
+        const saved = callbacks.lookup(first.bookId);
+        if (saved) readChapter(first, saved);
+        else openChapter(first);
+    };
 
     function openSaved(item, resume) {
         request?.abort();
@@ -396,6 +411,10 @@ export function onlineCatalog(bridge, callbacks) {
         byId('work-byline').textContent = [item.author, type === 'manga' ? '漫画' : '轻小说'].filter(Boolean).join(' · ');
         refreshSaved();
         byId('catalog-summary').textContent = '';
+        byId('source-info').hidden = true;
+        byId('source-info').open = true;
+        byId('work-original').textContent = '';
+        byId('work-rating').replaceChildren();
         byId('catalog-group-label').hidden = true;
         renderChapters();
         reveal(1);
@@ -410,12 +429,25 @@ export function onlineCatalog(bridge, callbacks) {
             work.name = data.name || work.name;
             byId('catalog-work-title').textContent = work.name;
             byId('catalog-summary').textContent = data.summary || '';
+            byId('source-info').hidden = !data.summary;
             group.replaceChildren(...data.groups.map(option => new Option(option.name, option.id)));
             byId('catalog-group-label').hidden = data.groups.length < 2;
             loadChapters();
         }, '正在加载作品…');
         const current = work;
-        bangumi.show(current.shelfId, () => current.name, { type, author:current.author });
+        bangumi.show(current.shelfId, () => current.name, {
+            type, author:current.author,
+            directory:() => list.scrollIntoView({ block:'start' }),
+            details(subject, author, rating) {
+                byId('work-original').textContent = subject?.name !== current.name ? subject?.name || '' : '';
+                byId('work-byline').textContent = [current.author || author, type === 'manga' ? '漫画' : '轻小说']
+                    .filter(Boolean).join(' · ');
+                const line = byId('work-rating');
+                line.replaceChildren();
+                if (rating) line.append(nodeWithText('strong', rating), nodeWithText('small', 'Bangumi'));
+                byId('source-info').open = !subject?.summary?.trim();
+            },
+        });
     }
 
     function updateSelection() {
@@ -429,6 +461,7 @@ export function onlineCatalog(bridge, callbacks) {
     }
 
     function renderChapters() {
+        updateReadingAction();
         list.replaceChildren();
         byId('catalog-selection').hidden = !chapters.length;
         updateSelection();

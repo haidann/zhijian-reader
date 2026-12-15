@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     private boolean immersive;
     private boolean volumeFlip;
     private boolean darkTheme;
+    private BangumiReviews reviewDialog;
     private Intent pendingView;
     private Intent activeView;
     private ImportBatch importBatch;
@@ -624,6 +625,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (reviewDialog != null) reviewDialog.dismiss();
         super.onDestroy();
         readerReady = false;
         abandonImportBatch();
@@ -672,21 +674,10 @@ public final class MainActivity extends Activity {
             if (!BangumiClient.validId(id) || !("comments".equals(section) || "reviews".equals(section))) return;
             runOnUiThread(() -> {
                 if (web != owner) return;
-                Uri url = Uri.parse("https://bgm.tv/subject/" + id + "/" + section);
-                WebView comments = new WebView(MainActivity.this);
-                comments.getSettings().setAllowFileAccess(false);
-                comments.getSettings().setAllowContentAccess(false);
-                comments.setWebViewClient(new android.webkit.WebViewClient() {
-                    @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
-                        Uri target = request.getUrl();
-                        return !("https".equals(target.getScheme()) && "bgm.tv".equals(target.getHost()));
-                    }
-                });
-                android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Bangumi").setView(comments).setPositiveButton("关闭", null).create();
-                dialog.setOnDismissListener(ignored -> { comments.stopLoading(); comments.destroy(); });
-                dialog.show();
-                comments.loadUrl(url.toString());
+                if (isFinishing() || isDestroyed() || reviewDialog != null) return;
+                reviewDialog = new BangumiReviews(MainActivity.this, darkTheme, id, section);
+                reviewDialog.setOnDismissListener(dialog -> reviewDialog = null);
+                reviewDialog.show();
             });
         }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }

@@ -120,14 +120,30 @@ button svg { width:21px; height:21px; stroke:currentColor; fill:none; stroke-wid
 .feed-grid { gap:18px 14px; }
 .feed-card strong { font-size:.91rem; }
 .feed-card { gap:10px; }
-.work-intro { display:flex; gap:20px; align-items:center; padding:6px 0 20px; }
-.work-intro > div:last-child { min-width:0; }
-#work-cover { flex:none; width:clamp(98px,28vw,128px); }
-#work-byline { font-size:.88rem; overflow-wrap:anywhere; }
-#save-work { margin-top:14px; border-radius:24px; font-size:.9rem; }
+.work-intro { display:flex; align-items:center; gap:clamp(12px,4vw,24px); padding:10px 0 20px; }
+.work-intro > div:last-child { min-width:0; overflow-wrap:anywhere; }
+#work-cover { flex:none; width:clamp(90px,29vw,138px); }
+#work-original,#work-byline { font-size:.86rem; line-height:1.5; }
+#work-original { margin-bottom:.45rem; }
+#work-original:empty,#work-rating:empty { display:none; }
+#work-rating { display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 9px; margin-top:10px; }
+#work-rating strong { color:var(--green); font-size:.94rem; }
+#work-rating small { color:var(--muted); font-size:.74rem; }
+.work-actions { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) minmax(0,38%); margin-bottom:15px; }
+.work-actions button { min-height:46px; border-radius:24px; padding:8px; white-space:normal; overflow-wrap:anywhere; }
+#save-work { font-size:.88rem; }
 #save-work[aria-pressed=true] { background:var(--card); color:var(--text); }
-#resume-work { width:100%; margin-bottom:16px; border-radius:24px; }
+#source-info summary { padding:10px 0; cursor:pointer; color:var(--muted); font-size:.88rem; }
 #catalog-summary { line-height:1.7; }
+#online-bangumi { padding:0; background:none; border:none; }
+#online-bangumi .bgm-head { flex-wrap:wrap; }
+#online-bangumi .bgm-head summary { cursor:pointer; list-style:none; min-width:44px; line-height:44px; text-align:center; }
+#online-bangumi .bgm-head summary::-webkit-details-marker { display:none; }
+#online-bangumi .bgm-summary { line-height:1.75; margin:0; }
+.bgm-card .work-sections { display:flex; margin-top:14px; border-bottom:1px solid var(--line); }
+.bgm-card .work-sections button { flex:1; min-height:46px; font-size:1rem; font-weight:650; color:var(--muted); }
+.bgm-card .work-sections button[aria-current] { color:var(--green); border-bottom:3px solid currentColor; }
+#catalog-list { scroll-margin-top:70px; }
 .bgm-card { background:var(--card); border:1px solid var(--line); padding:8px 14px; margin:12px 0;
     border-radius:16px; font-size:.9rem; line-height:1.5; overflow-wrap:anywhere; }
 .bgm-card small { display:block; color:var(--muted); margin:3px 0 6px; }

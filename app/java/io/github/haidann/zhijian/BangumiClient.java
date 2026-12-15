@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
 /** Only the public book endpoints and their cover thumbnails. Runs on WebView's resource thread. */
 final class BangumiClient {
     private static final String API = "https://api.bgm.tv/v0/";
-    private static final String AGENT = "haidann/Zhijian-Reader/0.2.22 (https://github.com/haidann/zhijian-reader)";
+    private static final String AGENT = "haidann/Zhijian-Reader/0.2.23 (https://github.com/haidann/zhijian-reader)";
 
     static boolean validId(String id) { return id != null && id.matches("[1-9][0-9]{0,8}"); }
 
@@ -23,7 +23,7 @@ final class BangumiClient {
         if (title == null || title.trim().isEmpty() || title.length() > 250) throw new IOException();
         JSONObject body = new JSONObject().put("keyword", title.trim())
                 .put("filter", new JSONObject().put("type", new JSONArray().put(1)));
-        return new JSONObject(new String(request(API + "search/subjects?limit=5", body, false), StandardCharsets.UTF_8));
+        return new JSONObject(new String(request(API + "search/subjects?limit=10", body, false), StandardCharsets.UTF_8));
     }
 
     static JSONObject subject(String id) throws IOException, JSONException {

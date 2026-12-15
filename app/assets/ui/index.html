@@ -142,12 +142,18 @@
             <div class="work-intro">
                 <div id="work-cover"></div>
                 <div><h3 id="catalog-work-title"></h3>
+                    <p class="muted" id="work-original"></p>
                     <p class="muted" id="work-byline"></p>
-                    <button class="primary" id="save-work" type="button" aria-pressed="false">＋ 加入书架</button>
+                    <div id="work-rating" aria-live="polite"></div>
                 </div>
             </div>
-            <button id="resume-work" class="secondary" type="button" hidden></button>
-            <p id="catalog-summary" class="muted"></p>
+            <div class="work-actions">
+                <button id="resume-work" class="primary" type="button" disabled>开始阅读</button>
+                <button id="save-work" class="secondary" type="button" aria-pressed="false">＋ 加入书架</button>
+            </div>
+            <details id="source-info" open hidden><summary>书源简介</summary>
+                <p id="catalog-summary" class="muted"></p>
+            </details>
             <section class="bgm-card" id="online-bangumi" aria-label="Bangumi 作品资料" hidden></section>
             <label id="catalog-group-label">章节分组 <select id="catalog-group"></select></label>
             <div id="catalog-selection" class="catalog-selection" hidden>

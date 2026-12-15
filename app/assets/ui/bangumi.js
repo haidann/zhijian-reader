@@ -13,6 +13,34 @@ function button(label, action) {
     return el;
 }
 
+function fields(item, key) {
+    return (item.infobox || []).filter(row => row.key === key)
+        .flatMap(row => Array.isArray(row.value) ? row.value.map(entry => entry.v) : [row.value])
+        .filter(value => typeof value === 'string' && value.trim());
+}
+
+const authorOf = item => item.author || fields(item, '作者')[0] || '';
+
+let simplify;
+async function matchSeries(items, keyword, online) {
+    const { Converter } = await import('./vendor/opencc.js');
+    simplify ||= Converter({ from:'t', to:'cn' });
+    const normalize = value => simplify(String(value || '').normalize('NFKC').trim().toLowerCase());
+    const title = normalize(keyword);
+    if (!title) return;
+    const eligible = items.filter(item => {
+        if (!book(item) || item.series !== true) return false;
+        if (item.platform !== (online.type === 'manga' ? '漫画' : '小说')) return false;
+        return [item.name, item.name_cn, ...fields(item, '别名')].some(name => normalize(name) === title);
+    });
+    if (online.author) {
+        const matches = eligible.filter(item => fields(item, '作者').some(a => normalize(a) === normalize(online.author)));
+        if (matches.length === 1) return matches[0];
+        if (eligible.length === 1 && authorOf(eligible[0])) return;
+    }
+    if (eligible.length === 1) return eligible[0];
+}
+
 function readCache(id) {
     try {
         const saved = JSON.parse(localStorage.getItem(cacheKey(id)));
@@ -29,7 +57,7 @@ function cache(subject) {
             localStorage.removeItem(oldest);
         }
         localStorage.setItem(cacheKey(id), JSON.stringify({ id, type, name, name_cn,
-            summary, rating:{ score:rating?.score, total:rating?.total }, time:Date.now() }));
+            summary, author:authorOf(subject), rating:{ score:rating?.score, total:rating?.total }, time:Date.now() }));
     } catch { /* Storage pressure must not prevent reading. */ }
 }
 
@@ -59,37 +87,67 @@ export function bangumiCard(root, bridge) {
             if (!response.ok) throw Error('Bangumi unavailable');
             return response.json();
         }
-        function external(section) {
+        function bind(item) {
+            const value = JSON.stringify({ bangumiSubjectId:item.id });
+            if (bridge?.storeState) {
+                if (!bridge.storeState(binding, value)) throw Error('Binding unavailable');
+            } else localStorage.setItem(binding, value);
+            id = item.id;
+        }
+        function reviews(section) {
             if (bridge?.openBangumi) bridge.openBangumi(String(id), section);
-            else window.open('https://bgm.tv/subject/' + id + '/' + section, '_blank', 'noopener');
+            else root.append(node('small', '请在纸间 Android 应用内查看评论。'));
         }
         function render(subject, note = '') {
             const header = document.createElement('div');
             header.className = 'bgm-head';
-            header.append(node('strong', 'Bangumi'), button(valid(id) ? '换绑' : '匹配 Bangumi', () => search(title())));
+            const heading = online && subject ? '作品简介' : 'Bangumi';
+            const choose = button(valid(id) ? '换绑' : '匹配 Bangumi', () => search(title()));
+            header.append(node('strong', heading));
+            if (online && subject) {
+                const options = document.createElement('details');
+                const toggle = node('summary', '⋯');
+                toggle.setAttribute('aria-label', 'Bangumi 资料选项');
+                options.append(toggle, choose);
+                header.append(options);
+            } else header.append(choose);
             root.replaceChildren(header);
             if (!valid(id)) {
-                root.append(node('small', '点匹配时仅发送书名，不上传书籍文件。'));
+                root.append(node('small', online ? note || '未找到唯一匹配的书籍系列，可手动选择。'
+                    : '点匹配时仅发送书名，不上传书籍文件。'));
                 return;
             }
+            if (!subject) online?.details();
             if (subject) {
                 const { score, total } = subject.rating || {};
                 const rating = Number.isFinite(score) && score > 0 && total !== 0
                     ? score.toFixed(1) + ' 分' + (Number.isInteger(total) ? ' · ' + total + ' 人评分' : '') : '暂无评分';
-                root.append(node('strong', subject.name_cn || subject.name || '#' + id), node('p', rating));
+                if (online) online.details(subject, authorOf(subject), rating);
+                else root.append(node('strong', subject.name_cn || subject.name || '#' + id), node('p', rating));
                 const summary = node('p', subject.summary?.trim() || '暂无简介');
                 summary.className = 'bgm-summary';
                 root.append(summary);
                 if (summary.scrollHeight > summary.clientHeight + 1) {
                     const more = button('展开简介', () => {
-                        more.textContent = summary.classList.toggle('expanded') ? '收起简介' : '展开简介';
+                        const expanded = summary.classList.toggle('expanded');
+                        more.textContent = expanded ? '收起简介' : '展开简介';
+                        more.setAttribute('aria-expanded', String(expanded));
                     });
+                    more.setAttribute('aria-expanded', 'false');
                     root.append(more);
                 }
             }
             if (note) root.append(node('small', note));
-            root.append(button('短评 ↗', () => external('comments')), button('长评 ↗', () => external('reviews')));
             if (note.includes('失败')) root.append(button('重试', load));
+            const sections = document.createElement('div');
+            sections.className = 'work-sections';
+            if (online) {
+                const directory = button('目录', online.directory);
+                directory.setAttribute('aria-current', 'page');
+                sections.append(directory);
+            }
+            sections.append(button('短评', () => reviews('comments')), button('长评', () => reviews('reviews')));
+            root.append(sections);
         }
         async function load() {
             const signal = start();
@@ -140,13 +198,8 @@ export function bangumiCard(root, bridge) {
                         node('small', item.name || ''), node('small', (item.platform || '书籍') + (item.series ? ' · 系列' : '') + ' · #' + item.id));
                     row.append(cover, info, button('确认绑定', () => {
                         if (signal.aborted) return;
-                        const value = JSON.stringify({ bangumiSubjectId:item.id });
-                        try {
-                            if (bridge?.storeState) {
-                                if (!bridge.storeState(binding, value)) throw Error('Not saved');
-                            } else localStorage.setItem(binding, value);
-                        } catch { message.textContent = '保存失败，请检查存储空间'; return; }
-                        id = item.id;
+                        try { bind(item); }
+                        catch { message.textContent = '保存失败，请检查存储空间'; return; }
                         load();
                     }));
                     results.append(row);
@@ -157,33 +210,18 @@ export function bangumiCard(root, bridge) {
         }
         async function matchOnline() {
             const signal = start();
-            root.hidden = true;
-            const normalize = value => String(value || '').normalize('NFKC').trim().toLowerCase();
+            root.replaceChildren(node('small', '正在匹配 Bangumi 书籍…'));
             const keyword = title().trim();
             try {
                 const data = await query('search', { title:keyword }, signal);
                 if (signal.aborted) return;
-                const candidates = data.data.filter(item => {
-                    if (!book(item) || item.series !== true) return false;
-                    if (item.platform !== (online.type === 'manga' ? '漫画' : '小说')) return false;
-                    const values = field => (item.infobox || []).filter(row => row.key === field)
-                        .flatMap(row => Array.isArray(row.value) ? row.value.map(v => v.v) : [row.value]);
-                    const names = [item.name, item.name_cn, ...values('别名')];
-                    if (!names.some(name => normalize(name) === normalize(keyword))) return false;
-                    const authors = values('作者');
-                    return !online.author || !authors.length || authors.some(a => normalize(a) === normalize(online.author));
-                });
-                if (candidates.length === 1) {
-                    const value = JSON.stringify({ bangumiSubjectId:candidates[0].id });
-                    if (bridge?.storeState) {
-                        if (!bridge.storeState(binding, value)) throw Error('Binding unavailable');
-                    } else localStorage.setItem(binding, value);
-                    id = candidates[0].id;
-                }
-            } catch { /* Manual lookup remains available offline. */ }
-            if (signal.aborted) return;
-            root.hidden = false;
-            load();
+                const match = await matchSeries(data.data, keyword, online);
+                if (signal.aborted) return;
+                if (match) bind(match);
+                load();
+            } catch {
+                if (!signal.aborted) render(null, '自动匹配失败，仍可阅读或手动查询。');
+            }
         }
         if (online && !valid(id)) matchOnline();
         else load();
