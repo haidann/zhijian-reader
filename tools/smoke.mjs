@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { checkBangumi } from './bangumi.test.mjs';
+import { checkUpscale } from './upscale.test.mjs';
 import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -717,6 +718,15 @@ try {
     await catalog.waitForFunction(() => document.querySelector('.strip img') && !document.querySelector('.strip img[data-enhanced]'));
     await comicMode('single');
     await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await catalog.locator('#reader-settings').click();
+    await catalog.locator('[data-setting=upscale][data-value=anime4k-m]').click();
+    await catalog.locator('[data-close=settings]').click();
+    await catalog.locator('#surface img[data-enhanced=M]').waitFor();
+    await catalog.locator('#reader-upscale').click();
+    await catalog.waitForFunction(() => document.querySelector('.comic-page img')?.naturalWidth === 75);
+    await catalog.locator('#reader-upscale').click();
+    await catalog.locator('#surface img[data-enhanced=M]').waitFor();
+    await catalog.locator('#reader-upscale').click();
     await catalog.locator('#back').click();
     assert.deepEqual(await catalog.evaluate(() => window.closedOnline), ['manga-session']);
     await catalog.locator('#catalog-select').click();
@@ -1247,6 +1257,7 @@ try {
     assert.deepEqual(result, [128, 128, true, true]);
     await scaler.close();
     console.log('PASS Anime4K worker produced a genuine 2x image');
+    await checkUpscale(browser, 'http://127.0.0.1:' + server.address().port, fixtures);
 } finally {
     await browser?.close();
     server.close();

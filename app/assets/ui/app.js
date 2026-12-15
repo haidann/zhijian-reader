@@ -178,7 +178,7 @@ const reader = new Reader((book, position, novel, fraction, immediate) => {
     upscaleUnavailable = true;
     reader.settings(bookPrefs());
     applySettings();
-    toast('当前设备暂不支持轻量超分，正在显示原图');
+    toast('超分暂不可用，正在显示原图');
 });
 window.paperReleaseCaches = () => reader.releaseCaches();
 
@@ -511,11 +511,16 @@ function applySettings() {
 function updateUpscaleControl() {
     const button = element('reader-upscale');
     button.hidden = !active?.online || NOVELS.has(active.format);
-    button.setAttribute('aria-pressed', String(!upscaleUnavailable && prefs.upscale === 'anime4k'));
+    const mode = bookPrefs().upscale;
+    button.setAttribute('aria-pressed', String(mode !== 'off'));
+    button.textContent = mode === 'off' ? '超分' : mode === 'anime4k-m' ? '超分 M' : '超分 S';
 }
 
 function updateSetting(key, value, position) {
-    if (key === 'upscale') upscaleUnavailable = false;
+    if (key === 'upscale') {
+        upscaleUnavailable = false;
+        if (value !== 'off') prefs.lastUpscale = value;
+    }
     if (active && key === 'comic' && !reader.isNovel) {
         if (value === 'single' && reader.isSpread) return exitSpread();
         return setComicView(value);
@@ -1051,7 +1056,8 @@ document.addEventListener('keydown', event => {
     }
 });
 
-element('reader-upscale').onclick = () => updateSetting('upscale', bookPrefs().upscale === 'anime4k' ? 'off' : 'anime4k');
+element('reader-upscale').onclick = () => updateSetting('upscale',
+    bookPrefs().upscale === 'off' ? prefs.lastUpscale || 'anime4k' : 'off');
 
 const catalogUI = onlineCatalog(bridge, {
     openBook,

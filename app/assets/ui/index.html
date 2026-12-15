@@ -79,7 +79,7 @@
             <button id="back" class="quiet back" type="button" aria-label="返回书架">‹</button>
             <div class="reader-heading"><h2 id="reader-title"></h2><p id="reader-chapter"></p></div>
             <button id="exit-spread" class="quiet" type="button" hidden>退出双页</button>
-            <button id="reader-upscale" class="quiet" type="button" aria-label="在线漫画轻量超分" aria-pressed="false" hidden>超分</button>
+            <button id="reader-upscale" class="quiet" type="button" aria-label="在线漫画超分" aria-pressed="false" hidden>超分</button>
             <button id="toc" class="quiet" type="button">目录</button>
             <button id="reader-settings" class="quiet" type="button">设置</button>
         </header>
@@ -275,8 +275,10 @@
         </div></fieldset>
         <fieldset data-for="comic"><legend>漫画画质</legend><div class="choices">
             <button data-setting="upscale" data-value="off" type="button">原图</button>
-            <button data-setting="upscale" data-value="anime4k" type="button">轻量超分</button>
-        </div></fieldset>
+            <button data-setting="upscale" data-value="anime4k" type="button">流畅 S</button>
+            <button data-setting="upscale" data-value="anime4k-m" type="button">高清 M · 实验</button>
+        </div>
+        <small id="upscale-stats" class="muted" hidden></small></fieldset>
         <fieldset data-for="comic"><legend>深色背景下的漫画压暗</legend>
             <label class="slider">强度 <input type="range" id="comic-dim" min="0" max="60" step="5"><output for="comic-dim"></output></label>
         </fieldset>

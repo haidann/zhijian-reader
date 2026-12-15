@@ -3,6 +3,7 @@ import { prepareImage } from './image-budget.js';
 import { SectionProgress } from './vendor/foliate/progress.js';
 import { clamp, pageMetrics, pickPitch, coverWidths, snapOffset, pageTarget } from './paging.js';
 import { captureTurn, playTurn, stopTurn, turnEffect } from './page-motion.js';
+import { UpscaleSession } from './upscale-session.js';
 
 const byId = id => document.getElementById(id);
 const surface = byId('surface');
@@ -23,7 +24,7 @@ export class Reader {
         this.onUpscaleUnavailable = onUpscaleUnavailable;
         this.session = 0;
         this.draw = 0;
-        this.enhancementId = 0;
+        this.upscaler = new UpscaleSession();
         this.index = 0;
         this.ratio = 0;
         this.prefs = {};
@@ -166,6 +167,8 @@ export class Reader {
     }
 
     resetImages() {
+        this.upscaler.clear();
+        byId('upscale-stats').hidden = true;
         this.stripFrames = null;
         this.stripRestore = null;
         this.stripLoading = null;
@@ -218,8 +221,8 @@ export class Reader {
     }
 
     releaseCaches() {
-        this.enhancementId++;
         this.stopEnhancement?.();
+        this.upscaler.clear();
         if (this.engine && !this.isNovel && !this.isStrip && !this.busy && this.displayedPage !== null) {
             this.keepPagedImages(this.isSpread ? [this.displayedPage, this.lastVisiblePage] : [this.displayedPage]);
         }
@@ -687,6 +690,7 @@ export class Reader {
             image.alt = '第 ' + (page + 1) + ' 页';
             image.draggable = false;
             image.dataset.original = url;
+            image.dataset.page = page;
             image.src = url;
             await image.decode();
             return image;
@@ -707,6 +711,7 @@ export class Reader {
         surface.replaceChildren(frame);
         this.releasePageEnhancements();
         this.displayedPage = index;
+        byId('upscale-stats').hidden = true;
         surface.scrollTo(0, 0);
         playTurn(surface, capture);
         const following = index + indexes.length;
@@ -715,89 +720,101 @@ export class Reader {
         for (let page = following; page < Math.min(this.count, following + ahead); page++) upcoming.push(page);
         this.keepPagedImages([...indexes, ...upcoming]);
         for (const page of upcoming) this.image(page).catch(() => {});
-        if (this.prefs.upscale === 'anime4k')
+        if (this.prefs.upscale !== 'off')
             this.enhancePage(images[0], renderId, images[1]);
     }
 
     async enhancePage(image, renderId, nextImage) {
-        if (this.stopEnhancement) return;
-        const width = image.naturalWidth;
-        const height = image.naturalHeight;
-        const scale = Math.min(1, 2048 / Math.max(width, height), Math.sqrt(2400000 / (width * height)));
-        // 2x must still give a useful increase over the source for an oversized page.
-        if (!width || !height || scale <= .6) {
-            if (nextImage) this.enhancePage(nextImage, renderId);
-            return;
-        }
-        const resized = scale < 1 ? { width:Math.floor(width * scale), height:Math.floor(height * scale) } : null;
-        const enhancement = ++this.enhancementId;
-        let worker;
-        let workerURL;
-        let timer;
+        if (this.stopEnhancement || !image || !surface.contains(image)) return;
+        const mode = this.prefs.upscale;
+        const model = mode === 'anime4k-m' ? 'M' : 'S';
+        const page = Number(image.dataset.page);
+        const strip = this.isStrip ? this.stripImages.get(page) : null;
+        const original = image.dataset.original;
+        const started = performance.now();
+        const controller = new AbortController();
         const stop = () => {
             clearTimeout(timer);
-            worker?.terminate();
-            if (workerURL) URL.revokeObjectURL(workerURL);
-            if (this.stopEnhancement === stop) this.stopEnhancement = null;
-        };
-        this.stopEnhancement = stop;
-        try {
-            if (!window.Worker || !window.createImageBitmap || !window.OffscreenCanvas) {
-                this.onUpscaleUnavailable?.();
-                return stop();
+            if (this.stopEnhancement === stop) {
+                this.stopEnhancement = null;
+                this.enhancingImage = null;
             }
-            const response = await fetch(image.src);
-            if (!response.ok || this.stopEnhancement !== stop) return stop();
-            const source = await response.blob();
-            if (this.stopEnhancement !== stop) return stop();
-            const { createUpscaleWorker } = await import('./upscale-loader.js');
-            ({ worker, url:workerURL } = await createUpscaleWorker());
-            if (this.stopEnhancement !== stop || !image.isConnected) return stop();
-            timer = setTimeout(stop, 20000);
-            worker.onmessage = async event => {
+            controller.abort();
+        };
+        const current = () => this.prefs.upscale === mode && this.draw === renderId
+            && surface.contains(image) && image.dataset.original === original
+            && (!strip || (this.stripImages.get(page) === strip && page === this.stripIndex(surface.scrollTop)));
+        const live = () => !controller.signal.aborted && current();
+        const timer = setTimeout(() => {
+            if (live()) {
                 stop();
-                if (event.data.error?.includes('GPU unavailable')) {
-                    this.onUpscaleUnavailable?.();
-                }
-                const canEnhance = () => this.prefs.upscale === 'anime4k' && this.draw === renderId
-                    && this.enhancementId === enhancement
-                    && image.isConnected;
-                if (!event.data.image || !canEnhance()) return;
-                const stripEntry = this.stripImages.get(Number(image.parentElement.dataset.page));
-                const extraBytes = event.data.image.size + 16 * (resized?.width ?? width) * (resized?.height ?? height);
-                if (stripEntry && this.stripBytes + extraBytes > STRIP_BYTES) return;
-                const url = URL.createObjectURL(event.data.image);
-                if (stripEntry) {
-                    this.stripBytes += extraBytes;
-                    stripEntry.bytes += extraBytes;
-                    stripEntry.enhancedURL = url;
-                    stripEntry.enhancedBytes = extraBytes;
-                }
-                const enhanced = new Image();
-                enhanced.src = url;
-                try {
-                    await enhanced.decode();
-                    if (!canEnhance()) throw new Error('Page superseded');
-                    if (!stripEntry) image.style.setProperty('--base-image-width', image.naturalWidth + 'px');
-                    image.src = url;
-                    image.dataset.enhanced = 'true';
-                    if (!stripEntry) this.enhancedPages.push(url);
-                    if (nextImage) this.enhancePage(nextImage, renderId);
-                } catch {
-                    if (stripEntry?.enhancedURL === url && image.isConnected) {
-                        this.stripBytes -= extraBytes;
-                        stripEntry.bytes -= extraBytes;
-                        stripEntry.enhancedURL = null;
-                        stripEntry.enhancedBytes = 0;
-                    }
-                    URL.revokeObjectURL(url);
-                }
-            };
-            worker.onerror = stop;
-            worker.postMessage({ source, resized });
+                this.onUpscaleUnavailable?.();
+            } else stop();
+        }, 20000);
+        this.stopEnhancement = stop;
+        this.enhancingImage = image;
+        let pendingURL;
+        try {
+            if (!window.Worker || !window.createImageBitmap || !window.OffscreenCanvas)
+                throw Error('GPU unavailable');
+            if (!image.complete || !image.naturalWidth) await image.decode();
+            if (!live() || document.hidden) return;
+            const width = image.naturalWidth;
+            const height = image.naturalHeight;
+            const scale = Math.min(1, 2048 / Math.max(width, height), Math.sqrt(2400000 / (width * height)));
+            if (!width || !height || scale <= .6) {
+                if (strip) strip.tooLarge = true;
+                return;
+            }
+            const w = Math.floor(width * scale), h = Math.floor(height * scale);
+            if (strip && this.stripBytes + 16 * w * h > STRIP_BYTES) return;
+            const resized = scale < 1 ? { width:w, height:h } : null;
+            const key = [model, page, w, h].join(':');
+            const result = await this.upscaler.run(key, model, original, resized, controller.signal);
+            if (!live()) return;
+            const extraBytes = result.image.size + 16 * w * h;
+            if (strip && this.stripBytes + extraBytes > STRIP_BYTES) return;
+            const enhanced = new Image();
+            pendingURL = URL.createObjectURL(result.image);
+            enhanced.src = pendingURL;
+            await enhanced.decode();
+            if (!live() || enhanced.naturalWidth !== w * 2 || enhanced.naturalHeight !== h * 2) return;
+            if (strip) {
+                strip.bytes += extraBytes;
+                this.stripBytes += extraBytes;
+                strip.enhancedURL = pendingURL;
+                strip.enhancedBytes = extraBytes;
+            } else {
+                image.style.setProperty('--base-image-width', width + 'px');
+                this.enhancedPages.push(pendingURL);
+            }
+            const applied = pendingURL;
+            image.src = applied;
+            image.dataset.enhanced = model;
+            pendingURL = null;
+            // The second frame is a paint opportunity, not a hardware presentation timestamp.
+            image.decode().then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (!current() || image.src !== applied || !image.complete) return;
+                const stats = byId('upscale-stats');
+                const t = { ...result.timings, visible:performance.now() - started, model };
+                const text = t.cached ? '缓存命中' : '启动 ' + Math.round(t.startup) + ' · 解码 ' + Math.round(t.decode)
+                    + ' · 初始化 ' + Math.round(t.setup) + ' · 推理 ' + Math.round(t.inference) + ' · PNG ' + Math.round(t.encode);
+                stats.textContent = model + ' · ' + text + ' · 可见约 ' + Math.round(t.visible) + ' ms';
+                stats.hidden = false;
+                window.dispatchEvent(new CustomEvent('paper-upscale', { detail:t }));
+            }))).catch(() => {
+                if (current() && image.src === applied) this.onUpscaleUnavailable?.();
+            });
         } catch (error) {
+            if (live()) {
+                console.warn('Image enhancement unavailable', error);
+                if (error.message === 'GPU unavailable') this.onUpscaleUnavailable?.();
+            }
+        } finally {
+            if (pendingURL) URL.revokeObjectURL(pendingURL);
+            const advance = nextImage && live();
             stop();
-            console.warn('Image enhancement unavailable', error);
+            if (advance) this.enhancePage(nextImage, renderId);
         }
     }
 
@@ -861,6 +878,8 @@ export class Reader {
         if (!this.stripFrames) return;
         const top = surface.scrollTop;
         const index = this.stripRestore?.index ?? this.stripIndex(top);
+        if (this.enhancingImage && Number(this.enhancingImage.dataset.page) !== index)
+            this.stopEnhancement?.();
         const limit = this.stripIndex(top + surface.clientHeight + 160);
         const wanted = [index];
         for (let i = index + 1; i <= limit && wanted.length < STRIP_PAGES - 1; i++) wanted.push(i);
@@ -880,7 +899,7 @@ export class Reader {
                 this.persist();
             }
             const entry = this.stripImages.get(index);
-            if (entry && !entry.enhancedURL && !this.stopEnhancement && this.prefs.upscale === 'anime4k')
+            if (entry && !entry.tooLarge && !entry.enhancedURL && !this.stopEnhancement && this.prefs.upscale !== 'off')
                 this.enhancePage(entry.figure.firstElementChild, this.draw);
         }
         const page = wanted.find(value => !this.stripImages.has(value) && !this.stripFailed.has(value));
@@ -916,6 +935,8 @@ export class Reader {
             const image = document.createElement('img');
             image.alt = '第 ' + (index + 1) + ' 页';
             image.src = entry.url;
+            image.dataset.page = index;
+            image.dataset.original = entry.url;
             await image.decode();
             if (!current() || !this.stripWanted.includes(index)) return;
             const anchor = frames[this.stripIndex(surface.scrollTop)];
@@ -992,8 +1013,9 @@ export class Reader {
             return this.show(position.index, this.isStrip ? position.ratio : 0);
         }
         if (this.engine && !this.isNovel && previous.upscale !== next.upscale) {
-            this.enhancementId++;
             this.stopEnhancement?.();
+            this.upscaler.forgetWorker();
+            byId('upscale-stats').hidden = true;
             if (this.isStrip) {
                 for (const entry of this.stripImages.values()) {
                     if (!entry.enhancedURL) continue;
@@ -1011,15 +1033,13 @@ export class Reader {
             // Keep the current page and pinch anchor in place when changing image quality.
             const images = surface.querySelectorAll('.comic-page img');
             if (!images.length || this.busy) return;
-            if (next.upscale === 'anime4k') {
-                return this.enhancePage(images[0], this.draw, images[1]);
-            }
             for (const image of images) {
                 if (!image.dataset.enhanced) continue;
                 image.src = image.dataset.original;
                 delete image.dataset.enhanced;
             }
             this.releasePageEnhancements();
+            if (next.upscale !== 'off') return this.enhancePage(images[0], this.draw, images[1]);
         }
     }
 
