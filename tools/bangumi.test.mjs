@@ -49,14 +49,6 @@ export async function checkBangumi(browser, origin) {
     await page.locator('#open-catalog').click();
     await page.locator('.feed-card').first().click();
     await page.locator('#catalog-list').getByText('第1话').first().waitFor();
-    assert.equal(requests.length,0);
-    await match(online);
-    await online.locator('.bgm-row').first().waitFor();
-    assert.equal(requests[0].searchParams.get('title'),'迷宫饭');
-    assert.equal(await online.locator('.bgm-row').count(),2);
-    assert.match(await online.locator('.bgm-row').first().textContent(),/ダンジョン飯.*漫画.*系列/);
-    assert.equal(requests.length,1);
-    await online.getByText('确认绑定',{ exact:true }).first().click();
     await online.getByText('系列简介').waitFor();
     assert.match(await online.textContent(), /8.5 分.*2755/);
     assert.equal(await page.locator('#catalog-summary').textContent(),'书源简介');

@@ -40,7 +40,7 @@ export function bangumiCard(root, bridge) {
         root.replaceChildren();
         root.hidden = true;
     }
-    function show(key, title) {
+    function show(key, title, online) {
         clear();
         root.hidden = false;
         const binding = 'paper.bangumi.' + key;
@@ -155,7 +155,38 @@ export function bangumiCard(root, bridge) {
                 if (!signal.aborted) message.textContent = '搜索失败，请稍后重试。';
             }
         }
-        load();
+        async function matchOnline() {
+            const signal = start();
+            root.hidden = true;
+            const normalize = value => String(value || '').normalize('NFKC').trim().toLowerCase();
+            const keyword = title().trim();
+            try {
+                const data = await query('search', { title:keyword }, signal);
+                if (signal.aborted) return;
+                const candidates = data.data.filter(item => {
+                    if (!book(item) || item.series !== true) return false;
+                    if (item.platform !== (online.type === 'manga' ? '漫画' : '小说')) return false;
+                    const values = field => (item.infobox || []).filter(row => row.key === field)
+                        .flatMap(row => Array.isArray(row.value) ? row.value.map(v => v.v) : [row.value]);
+                    const names = [item.name, item.name_cn, ...values('别名')];
+                    if (!names.some(name => normalize(name) === normalize(keyword))) return false;
+                    const authors = values('作者');
+                    return !online.author || !authors.length || authors.some(a => normalize(a) === normalize(online.author));
+                });
+                if (candidates.length === 1) {
+                    const value = JSON.stringify({ bangumiSubjectId:candidates[0].id });
+                    if (bridge?.storeState) {
+                        if (!bridge.storeState(binding, value)) throw Error('Binding unavailable');
+                    } else localStorage.setItem(binding, value);
+                    id = candidates[0].id;
+                }
+            } catch { /* Manual lookup remains available offline. */ }
+            if (signal.aborted) return;
+            root.hidden = false;
+            load();
+        }
+        if (online && !valid(id)) matchOnline();
+        else load();
     }
     return { show, clear };
 }

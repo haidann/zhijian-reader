@@ -415,7 +415,7 @@ export function onlineCatalog(bridge, callbacks) {
             loadChapters();
         }, '正在加载作品…');
         const current = work;
-        bangumi.show(current.shelfId, () => current.name);
+        bangumi.show(current.shelfId, () => current.name, { type, author:current.author });
     }
 
     function updateSelection() {

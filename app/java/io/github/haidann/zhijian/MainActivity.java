@@ -673,10 +673,20 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (web != owner) return;
                 Uri url = Uri.parse("https://bgm.tv/subject/" + id + "/" + section);
-                try { startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)); }
-                catch (android.content.ActivityNotFoundException | SecurityException error) {
-                    Toast.makeText(MainActivity.this, "没有可打开此链接的浏览器", Toast.LENGTH_SHORT).show();
-                }
+                WebView comments = new WebView(MainActivity.this);
+                comments.getSettings().setAllowFileAccess(false);
+                comments.getSettings().setAllowContentAccess(false);
+                comments.setWebViewClient(new android.webkit.WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                        Uri target = request.getUrl();
+                        return !("https".equals(target.getScheme()) && "bgm.tv".equals(target.getHost()));
+                    }
+                });
+                android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Bangumi").setView(comments).setPositiveButton("关闭", null).create();
+                dialog.setOnDismissListener(ignored -> { comments.stopLoading(); comments.destroy(); });
+                dialog.show();
+                comments.loadUrl(url.toString());
             });
         }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
