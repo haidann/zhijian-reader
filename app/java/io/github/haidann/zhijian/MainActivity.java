@@ -60,7 +60,6 @@ public final class MainActivity extends Activity {
     private boolean immersive;
     private boolean volumeFlip;
     private boolean darkTheme;
-    private BangumiReviews reviewDialog;
     private Intent pendingView;
     private Intent activeView;
     private ImportBatch importBatch;
@@ -389,13 +388,14 @@ public final class MainActivity extends Activity {
                 if ("cover".equals(action)) {
                     String url = uri.getQueryParameter("url");
                     byte[] image = BangumiClient.cover(url);
-                    String mime = url.endsWith(".png") ? "image/png" : url.endsWith(".webp") ? "image/webp" : "image/jpeg";
+                    String path = Uri.parse(url).getPath();
+                    String mime = path.endsWith(".png") ? "image/png" : path.endsWith(".webp") ? "image/webp" : "image/jpeg";
                     return catalogContent(new CopyCatalog.Data(image, mime));
                 }
                 JSONObject data;
                 if ("search".equals(action)) data = BangumiClient.search(uri.getQueryParameter("title"));
                 else if ("subject".equals(action)) data = BangumiClient.subject(uri.getQueryParameter("id"));
-                else return missing();
+                else data = BangumiClient.section(action, uri.getQueryParameter("id"), uri.getQueryParameter("offset"));
                 return catalogContent(new CopyCatalog.Data(data.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), "application/json"));
             }
             if ("catalog".equals(route) && segments.size() == 2) {
@@ -625,7 +625,6 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (reviewDialog != null) reviewDialog.dismiss();
         super.onDestroy();
         readerReady = false;
         abandonImportBatch();
@@ -670,16 +669,6 @@ public final class MainActivity extends Activity {
             return web == owner && downloads.change(id, action);
         }
         @JavascriptInterface public void closeCatalog(String session) { if (web == owner) catalog.close(session); }
-        @JavascriptInterface public void openBangumi(String id, String section) {
-            if (!BangumiClient.validId(id) || !("comments".equals(section) || "reviews".equals(section))) return;
-            runOnUiThread(() -> {
-                if (web != owner) return;
-                if (isFinishing() || isDestroyed() || reviewDialog != null) return;
-                reviewDialog = new BangumiReviews(MainActivity.this, darkTheme, id, section);
-                reviewDialog.setOnDismissListener(dialog -> reviewDialog = null);
-                reviewDialog.show();
-            });
-        }
         @JavascriptInterface public void selectFolder() { runOnUiThread(() -> { if (web == owner) choose(true); }); }
         @JavascriptInterface public void cancelImport(int id) {
             runOnUiThread(() -> {

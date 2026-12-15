@@ -12,7 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** Only the public book endpoints and their cover thumbnails. Runs on WebView's resource thread. */
+/** Anonymous reads on a fixed list of Bangumi routes. Runs on WebView's resource thread. */
 final class BangumiClient {
     private static final String API = "https://api.bgm.tv/v0/";
     private static final String AGENT = "haidann/Zhijian-Reader/0.2.23 (https://github.com/haidann/zhijian-reader)";
@@ -33,8 +33,35 @@ final class BangumiClient {
         return data;
     }
 
+    static JSONObject section(String section, String id, String offset) throws IOException, JSONException {
+        if (!validId(id)) throw new IOException();
+        String url;
+        switch (section) {
+            case "subjects":
+            case "persons":
+            case "characters":
+                url = API + "subjects/" + id + "/" + section;
+                String json = new String(request(url, null, false), StandardCharsets.UTF_8);
+                return new JSONObject().put("data", new JSONArray(json));
+            case "comments":
+            case "reviews":
+                if (offset == null || !offset.matches("[0-9]{1,6}")) throw new IOException();
+                url = "https://next.bgm.tv/p1/subjects/" + id + "/" + section + "?limit=20&offset=" + offset;
+                break;
+            case "blog":
+                url = "https://next.bgm.tv/p1/blogs/" + id;
+                break;
+            default:
+                throw new IOException();
+        }
+        JSONObject data = new JSONObject(new String(request(url, null, false), StandardCharsets.UTF_8));
+        if ("blog".equals(section) && (!data.optBoolean("public") || !id.equals(data.optString("id"))))
+            throw new IOException();
+        return data;
+    }
+
     static byte[] cover(String url) throws IOException {
-        if (url == null || !url.matches("https://lain[.]bgm[.]tv/(r/[0-9]+/)?pic/cover/[a-zA-Z0-9_/]+[.](jpg|jpeg|png|webp)"))
+        if (url == null || !url.matches("https://lain[.]bgm[.]tv/(r/[0-9]+/)?pic/(cover|crt|user)/[a-zA-Z0-9_/]+[.](jpg|jpeg|png|webp)([?]r=[0-9]+(&hd=1)?)?"))
             throw new IOException();
         return request(url, null, true);
     }

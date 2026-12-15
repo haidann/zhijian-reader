@@ -6,11 +6,9 @@ export async function checkBangumi(browser, origin) {
     const errors = [], requests = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(() => {
-        window.links = [];
         window.PaperAndroid = {
             books:() => JSON.stringify(['A','B'].map(id => ({ id, name:'迷宫饭.cbz', format:'cbz' }))),
             catalogTasks:() => '[]', queueCatalog:() => true,
-            openBangumi:(id, section) => window.links.push([id,section]),
             restoreState:key => localStorage.getItem(key),
             storeState:(key,value) => { localStorage.setItem(key,value); return true; },
         };
@@ -26,14 +24,30 @@ export async function checkBangumi(browser, origin) {
         images:{small:'https://lain.bgm.tv/r/200/pic/cover/l/3b/19/105206_7e2mV.jpg'} };
     const other = { ...series, id:987, series:false, name:'单卷' };
     let state = 'ok';
+    let feedback = 'failed';
+    let releaseMatch;
+    const pendingMatch = new Promise(resolve => { releaseMatch = resolve; });
     let unblock;
     const late = new Promise(resolve => { unblock = resolve; });
     await page.route('**/bangumi/**', async route => {
         const url = new URL(route.request().url());
         if (url.pathname.endsWith('/cover')) return route.fulfill({ status:404 });
+        if (/\/(subjects|persons|characters)$/.test(url.pathname)) return route.fulfill({json:{data:[]}});
+        if (url.pathname.endsWith('/comments')) {
+            if (feedback === 'failed') return route.fulfill({status:503});
+            return route.fulfill({json:{data:feedback === 'empty' ? [] : [
+                { id:1,comment:'测试短评 <b>文本</b>',user:{nickname:'示例读者'},rate:8,updatedAt:1700000000 },
+            ],total:1}});
+        }
+        if (url.pathname.endsWith('/reviews')) return route.fulfill({json:{data:[
+            { user:{nickname:'示例作者'},entry:{id:123,title:'测试长评',summary:'测试摘要',public:true} },
+            { entry:{id:222,title:'隐藏内容',public:false} },
+        ],total:2}});
+        if (url.pathname.endsWith('/blog')) return route.fulfill({json:{id:123,public:true,content:'测试正文'}});
         requests.push(url);
         if (state === 'error') return route.fulfill({ status:503 });
         if (url.pathname.endsWith('/search')) {
+            if (state === 'delayed') await pendingMatch;
             const items = [{ ...series, type:2,id:888 },other,series];
             if (state === 'ambiguous') items.push({ ...series,id:111 });
             if (state === 'novel') items.push({ ...series,id:765,platform:'小说',name_cn:'别名测试',
@@ -54,12 +68,11 @@ export async function checkBangumi(browser, origin) {
     await page.locator('.feed-card').first().click();
     await page.locator('#catalog-list').getByText('第1话').first().waitFor();
     await online.getByText('系列简介').waitFor();
-    assert.match(await page.locator('#work-rating').textContent(), /8.5 分.*2755/);
-    assert.equal(await page.locator('#work-original').textContent(),series.name);
+    assert.match(await page.locator('#work-rating').textContent(), /8.5.*2755/);
+    assert.match(await online.locator('.book-facts').textContent(), /ダンジョン飯/);
     assert.equal(await page.locator('#resume-work').isEnabled(),true);
     assert.equal(await online.getByText('换绑').isVisible(),false);
-    await online.locator('summary').click();
-    await online.getByText('换绑').click();
+    await page.locator('#work-options').click();
     await online.getByText('取消').click();
     await online.getByText('系列简介').waitFor();
     await page.setViewportSize({ width:320,height:760 });
@@ -75,12 +88,24 @@ export async function checkBangumi(browser, origin) {
         document.querySelector('#catalog-work-title').textContent = '迷宫饭';
     });
     assert.equal(await page.locator('#catalog-summary').textContent(),'书源简介');
-    await online.getByText('短评').click();
-    await online.getByText('长评').click();
-    assert.deepEqual(await page.evaluate(() => window.links),[['105206','comments'],['105206','reviews']]);
+    const tabs = page.locator('#catalog-work .book-tabs');
+    await tabs.getByText('评价').click();
+    await page.getByText('Bangumi 加载失败').waitFor();
+    assert.ok(await page.locator('#resume-work').isEnabled());
+    feedback = 'ready';
+    await page.locator('.review-state button').click();
+    await page.getByText('测试短评 <b>文本</b>').waitFor();
+    assert.equal(await page.locator('.review-copy b').count(),0);
+    await tabs.getByText('讨论').click();
+    await page.getByText('展开长评').click();
+    await page.getByText('测试正文').waitFor();
+    assert.equal(await page.getByText('隐藏内容').count(),0);
+    await tabs.getByText('详情').click();
+    await page.locator('#work-index').click();
+    assert.equal(await page.locator('#quick-chapters button').count(),1);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paper.bangumi.copycopy:manga:dungeon')).bangumiSubjectId),105206);
     const binding = 'paper.bangumi.copycopy:manga:dungeon';
-    for (const scenario of ['ambiguous','error','novel']) {
+    for (const scenario of ['ambiguous','error','delayed','novel']) {
         await page.locator('[data-screen=library]').click();
         await page.evaluate(key => localStorage.removeItem(key),binding);
         state = scenario;
@@ -88,8 +113,18 @@ export async function checkBangumi(browser, origin) {
         if (scenario === 'novel') await page.locator('[data-catalog-type=novel]').click();
         await page.locator('.feed-card').first().click();
         await page.locator('#resume-work:enabled').waitFor();
-        if (scenario === 'novel') {
+        if (scenario === 'delayed') {
+            await tabs.getByText('评价').click();
+            await page.locator('.review-state').getByText('正在匹配 Bangumi 书籍…').waitFor();
+            releaseMatch();
+            await page.getByText('测试短评 <b>文本</b>').waitFor();
+            assert.equal(await tabs.getByText('评价').getAttribute('aria-pressed'),'true');
+        } else if (scenario === 'novel') {
             await online.getByText('系列简介').waitFor();
+            feedback = 'empty';
+            await tabs.getByText('评价').click();
+            await page.getByText('暂无公开评价').waitFor();
+            await tabs.getByText('详情').click();
             assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paper.bangumi.copycopy:novel:dungeon')).bangumiSubjectId),765);
         } else {
             await online.getByText('匹配 Bangumi',{ exact:true }).waitFor();
@@ -97,7 +132,9 @@ export async function checkBangumi(browser, origin) {
         }
     }
     await page.locator('[data-screen=library]').click();
+    const beforeLocal = requests.length;
     await open(0);
+    assert.equal(requests.length,beforeLocal);
     state = 'empty';
     await match(local);
     await local.getByText(/没有匹配/).waitFor();
@@ -108,6 +145,10 @@ export async function checkBangumi(browser, origin) {
     await local.getByText('搜索',{ exact:true }).click();
     await local.getByText('确认绑定',{ exact:true }).first().click();
     await local.getByText('系列简介').waitFor();
+    feedback = 'ready';
+    await local.getByText('评价',{exact:true}).click();
+    await local.getByText('测试短评 <b>文本</b>').waitFor();
+    await local.getByText('详情',{exact:true}).click();
     const before = requests.length;
     state = 'error';
     await page.reload();
@@ -140,5 +181,5 @@ export async function checkBangumi(browser, origin) {
     await local.getByText('系列简介').waitFor();
     assert.deepEqual(errors,[]);
     await page.close();
-    console.log('PASS Bangumi online/local matching, series, explicit binding, empty/error, stale, races, rebind and links');
+    console.log('PASS Bangumi online/local matching, series, explicit binding, empty/error, stale, races, rebind, inline reviews, retry, public blogs and local opt-in');
 }

@@ -1,3 +1,4 @@
+import { fields, updateHero, setupSections, bookInfo, thumbnail } from './book-details.js';
 import { nodeWithText as node } from './formats.js';
 
 const ttl = 24 * 60 * 60 * 1000;
@@ -11,12 +12,6 @@ function button(label, action) {
     el.className = 'quiet';
     el.onclick = action;
     return el;
-}
-
-function fields(item, key) {
-    return (item.infobox || []).filter(row => row.key === key)
-        .flatMap(row => Array.isArray(row.value) ? row.value.map(entry => entry.v) : [row.value])
-        .filter(value => typeof value === 'string' && value.trim());
 }
 
 const authorOf = item => item.author || fields(item, '作者')[0] || '';
@@ -49,7 +44,7 @@ function readCache(id) {
 }
 
 function cache(subject) {
-    const { id, type, name, name_cn, summary, rating } = subject;
+    const { id, type, name, name_cn, summary, rating, date, volumes, images, collection, infobox, tags } = subject;
     try {
         const keys = Object.keys(localStorage).filter(key => key.startsWith('bgm.subject.'));
         if (keys.length >= 64 && !keys.includes(cacheKey(id))) {
@@ -57,14 +52,18 @@ function cache(subject) {
             localStorage.removeItem(oldest);
         }
         localStorage.setItem(cacheKey(id), JSON.stringify({ id, type, name, name_cn,
-            summary, author:authorOf(subject), rating:{ score:rating?.score, total:rating?.total }, time:Date.now() }));
+            summary, author:authorOf(subject), date, volumes, images, collection, infobox,
+            tags:tags?.slice(0,24), rating:{ score:rating?.score, total:rating?.total, rank:rating?.rank },
+            time:Date.now(), version:2 }));
     } catch { /* Storage pressure must not prevent reading. */ }
 }
 
 export function bangumiCard(root, bridge) {
     let request;
+    let view;
     function clear() {
         request?.abort();
+        view?.abort();
         root.replaceChildren();
         root.hidden = true;
     }
@@ -72,6 +71,7 @@ export function bangumiCard(root, bridge) {
         clear();
         root.hidden = false;
         const binding = 'paper.bangumi.' + key;
+        (online?.panel || root).dataset.currentSection = 'details';
         let id;
         try {
             const raw = bridge?.restoreState ? bridge.restoreState(binding) : localStorage.getItem(binding);
@@ -94,67 +94,58 @@ export function bangumiCard(root, bridge) {
             } else localStorage.setItem(binding, value);
             id = item.id;
         }
-        function reviews(section) {
-            if (bridge?.openBangumi) bridge.openBangumi(String(id), section);
-            else root.append(node('small', '请在纸间 Android 应用内查看评论。'));
-        }
         function render(subject, note = '') {
+            view?.abort();
+            view = new AbortController();
+            const signal = view.signal;
+            root.replaceChildren();
             const header = document.createElement('div');
             header.className = 'bgm-head';
-            const heading = online && subject ? '作品简介' : 'Bangumi';
             const choose = button(valid(id) ? '换绑' : '匹配 Bangumi', () => search(title()));
-            header.append(node('strong', heading));
-            if (online && subject) {
-                const options = document.createElement('details');
-                const toggle = node('summary', '⋯');
-                toggle.setAttribute('aria-label', 'Bangumi 资料选项');
-                options.append(toggle, choose);
-                header.append(options);
-            } else header.append(choose);
-            root.replaceChildren(header);
+            header.append(node('strong', subject ? '简介' : 'Bangumi'), choose);
+            if (online) {
+                header.hidden = Boolean(subject);
+                updateHero(online.panel, subject, online);
+            }
+            const panel = online?.panel || root;
+            if (!online && subject) {
+                const intro = document.createElement('div');
+                intro.className = 'local-intro';
+                const title = node('strong', subject.name_cn || subject.name || '#' + id);
+                const info = document.createElement('div');
+                const count = subject.rating?.total;
+                const ratings = Number.isInteger(count) ? ' · ' + count + ' 人评' : '';
+                info.append(title, node('small', authorOf(subject)), node('p', subject.rating?.score > 0
+                    ? subject.rating.score + ' 分' + ratings : '暂无评分'));
+                intro.append(thumbnail(subject.images?.common, subject.name), info);
+                root.append(intro);
+                for (const className of ['book-tabs', 'book-details', 'community']) {
+                    const section = document.createElement('div');
+                    section.className = className;
+                    root.append(section);
+                }
+            }
+            const content = online || !subject ? root : root.querySelector('.book-details');
+            content.append(header);
+            const sectionQuery = (online || subject) && setupSections(panel, valid(id) ? id : null, query, signal);
             if (!valid(id)) {
-                root.append(node('small', online ? note || '未找到唯一匹配的书籍系列，可手动选择。'
+                content.append(node('small', online ? note || '未找到唯一匹配的书籍系列，可手动选择。'
                     : '点匹配时仅发送书名，不上传书籍文件。'));
                 return;
             }
-            if (!subject) online?.details();
+            if (note) content.append(node('small', note));
+            if (note.includes('失败')) content.append(button('重试', load));
             if (subject) {
-                const { score, total } = subject.rating || {};
-                const rating = Number.isFinite(score) && score > 0 && total !== 0
-                    ? score.toFixed(1) + ' 分' + (Number.isInteger(total) ? ' · ' + total + ' 人评分' : '') : '暂无评分';
-                if (online) online.details(subject, authorOf(subject), rating);
-                else root.append(node('strong', subject.name_cn || subject.name || '#' + id), node('p', rating));
-                const summary = node('p', subject.summary?.trim() || '暂无简介');
-                summary.className = 'bgm-summary';
-                root.append(summary);
-                if (summary.scrollHeight > summary.clientHeight + 1) {
-                    const more = button('展开简介', () => {
-                        const expanded = summary.classList.toggle('expanded');
-                        more.textContent = expanded ? '收起简介' : '展开简介';
-                        more.setAttribute('aria-expanded', String(expanded));
-                    });
-                    more.setAttribute('aria-expanded', 'false');
-                    root.append(more);
-                }
+                if (online) content.append(node('h4', '简介'));
+                bookInfo(content, subject, sectionQuery, signal);
             }
-            if (note) root.append(node('small', note));
-            if (note.includes('失败')) root.append(button('重试', load));
-            const sections = document.createElement('div');
-            sections.className = 'work-sections';
-            if (online) {
-                const directory = button('目录', online.directory);
-                directory.setAttribute('aria-current', 'page');
-                sections.append(directory);
-            }
-            sections.append(button('短评', () => reviews('comments')), button('长评', () => reviews('reviews')));
-            root.append(sections);
         }
         async function load() {
             const signal = start();
             if (!valid(id)) return render();
             const saved = readCache(id);
             const age = Date.now() - saved?.time;
-            if (saved && age >= 0 && age < ttl) return render(saved);
+            if (saved?.version === 2 && age >= 0 && age < ttl) return render(saved);
             render(saved, saved ? '已显示缓存，正在更新…' : '正在加载资料…');
             try {
                 const data = await query('subject', { id }, signal);
@@ -168,6 +159,11 @@ export function bangumiCard(root, bridge) {
         }
         async function search(keyword) {
             const signal = start();
+            view?.abort();
+            if (online) {
+                online.panel.dataset.currentSection = 'details';
+                setupSections(online.panel, null, query, signal);
+            }
             const form = document.createElement('form');
             form.className = 'bgm-head';
             const input = document.createElement('input');
@@ -210,6 +206,7 @@ export function bangumiCard(root, bridge) {
         }
         async function matchOnline() {
             const signal = start();
+            setupSections(online.panel, null, query, signal, true);
             root.replaceChildren(node('small', '正在匹配 Bangumi 书籍…'));
             const keyword = title().trim();
             try {

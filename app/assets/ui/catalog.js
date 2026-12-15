@@ -113,7 +113,7 @@ export function onlineCatalog(bridge, callbacks) {
         byId('library').hidden = suspended || screen !== 'library';
         catalog.hidden = suspended || screen === 'library' || screen === 'downloads';
         byId('downloads').hidden = suspended || screen !== 'downloads';
-        navigation.hidden = suspended;
+        placeNavigation(screen === 'online' && mode === 'work');
         if (!suspended) callbacks.applyAppearance();
         for (const tab of tabs) tab.setAttribute('aria-current', tab.dataset.screen === screen ? 'page' : 'false');
     }
@@ -141,7 +141,47 @@ export function onlineCatalog(bridge, callbacks) {
         reveal(direction);
     }
 
+    const workPanel = byId('catalog-work');
+    const titleBar = byId('catalog-title');
+    const directory = byId('full-directory');
+    const showDirectory = () => {
+        workPanel.querySelector('.book-tabs button')?.click();
+        directory.scrollIntoView({ block:'start' });
+    };
+    byId('all-chapters').onclick = byId('work-index').onclick = showDirectory;
+    function placeNavigation(inWork) {
+        navigation.hidden = suspended || inWork;
+        const [library, online, downloads] = tabs;
+        if (inWork) {
+            titleBar.before(library);
+            titleBar.after(downloads);
+        } else {
+            online.before(library);
+            online.after(downloads);
+        }
+    }
+    byId('work-options').onclick = () => {
+        workPanel.querySelector('.book-tabs button')?.click();
+        const root = byId('online-bangumi');
+        if (!root.querySelector('form')) root.querySelector('.bgm-head button')?.click();
+        root.scrollIntoView({ block:'start' });
+    };
+    catalog.addEventListener('scroll', () => {
+        catalog.classList.toggle('compact-work', mode === 'work' && catalog.scrollTop > 90);
+    }, { passive:true });
+
     function setMode() {
+        catalog.classList.toggle('work-mode', mode === 'work');
+        catalog.classList.remove('compact-work');
+        placeNavigation(mode === 'work');
+        byId('work-options').hidden = mode !== 'work';
+        if (mode === 'work') {
+            directory.append(list, more);
+            byId('quick-select').before(status);
+        } else {
+            byId('catalog-home').before(status);
+            byId('catalog-home').after(list, more);
+        }
         for (const tab of channels) {
             tab.setAttribute('aria-current', tab.dataset.screen === mode ? 'page' : 'false');
         }
@@ -154,7 +194,7 @@ export function onlineCatalog(bridge, callbacks) {
         byId('catalog-home').hidden = mode !== 'home';
         byId('catalog-back').hidden = !['work','feed','search'].includes(mode);
         byId('catalog-title').textContent = mode === 'feed' ? sections[feed]
-            : mode === 'work' ? (type === 'manga' ? '漫画详情' : '轻小说详情') : names[mode];
+            : mode === 'work' ? work.name : names[mode];
     }
 
     function makeCover(item, style) {
@@ -413,7 +453,17 @@ export function onlineCatalog(bridge, callbacks) {
         byId('catalog-summary').textContent = '';
         byId('source-info').hidden = true;
         byId('source-info').open = true;
-        byId('work-original').textContent = '';
+        byId('work-date').hidden = true;
+        byId('quick-chapters').scrollLeft = 0;
+        byId('book-stats').replaceChildren();
+        const backdrop = workPanel.querySelector('.book-backdrop');
+        backdrop.replaceChildren();
+        if (item.cover) {
+            const image = new Image();
+            image.alt = '';
+            image.src = route('cover', { url:item.cover });
+            backdrop.append(image);
+        }
         byId('work-rating').replaceChildren();
         byId('catalog-group-label').hidden = true;
         renderChapters();
@@ -427,7 +477,7 @@ export function onlineCatalog(bridge, callbacks) {
         needsDirectory = false;
         load(signal => query('detail', { work:work.id }, signal), data => {
             work.name = data.name || work.name;
-            byId('catalog-work-title').textContent = work.name;
+            titleBar.textContent = byId('catalog-work-title').textContent = work.name;
             byId('catalog-summary').textContent = data.summary || '';
             byId('source-info').hidden = !data.summary;
             group.replaceChildren(...data.groups.map(option => new Option(option.name, option.id)));
@@ -435,26 +485,14 @@ export function onlineCatalog(bridge, callbacks) {
             loadChapters();
         }, '正在加载作品…');
         const current = work;
-        bangumi.show(current.shelfId, () => current.name, {
-            type, author:current.author,
-            directory:() => list.scrollIntoView({ block:'start' }),
-            details(subject, author, rating) {
-                byId('work-original').textContent = subject?.name !== current.name ? subject?.name || '' : '';
-                byId('work-byline').textContent = [current.author || author, type === 'manga' ? '漫画' : '轻小说']
-                    .filter(Boolean).join(' · ');
-                const line = byId('work-rating');
-                line.replaceChildren();
-                if (rating) line.append(nodeWithText('strong', rating), nodeWithText('small', 'Bangumi'));
-                byId('source-info').open = !subject?.summary?.trim();
-            },
-        });
+        bangumi.show(current.shelfId, () => current.name, { type, author:current.author, panel:workPanel });
     }
 
     function updateSelection() {
         const toggle = byId('catalog-select');
         const batch = byId('catalog-batch');
         toggle.setAttribute('aria-pressed', String(selecting));
-        toggle.textContent = selecting ? '完成选择' : '多选';
+        toggle.textContent = selecting ? '取消选择' : '批量下载';
         batch.hidden = !selecting;
         batch.disabled = !selected.size;
         batch.textContent = selected.size ? '下载所选 (' + selected.size + ')' : '下载所选';
@@ -463,7 +501,18 @@ export function onlineCatalog(bridge, callbacks) {
     function renderChapters() {
         updateReadingAction();
         list.replaceChildren();
-        byId('catalog-selection').hidden = !chapters.length;
+        byId('quick-select').hidden = !chapters.length;
+        byId('catalog-select').hidden = !downloads.supported;
+        byId('catalog-selection').hidden = !selecting;
+        const quick = byId('quick-chapters');
+        quick.replaceChildren();
+        for (const item of chapters.slice(0, 24)) {
+            const saved = callbacks.lookup(item.bookId);
+            const entry = button(item.name, () => saved ? readChapter(item, saved) : openChapter(item));
+            entry.disabled = !saved && Boolean(item.locked);
+            if (lastChapter?.id === item.id) entry.setAttribute('aria-current', 'true');
+            quick.append(entry);
+        }
         updateSelection();
         for (const item of chapters) {
             const row = document.createElement('li');
@@ -572,7 +621,9 @@ export function onlineCatalog(bridge, callbacks) {
         selecting = !selecting;
         selected.clear();
         renderChapters();
+        if (selecting) showDirectory();
     };
+    byId('cancel-selection').onclick = () => byId('catalog-select').click();
     byId('catalog-batch').onclick = () => enqueue(chapters.filter(item => selected.has(item.id)));
     for (const tab of types) tab.onclick = () => {
         if (type === tab.dataset.catalogType) return;
