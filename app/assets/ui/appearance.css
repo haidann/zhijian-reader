@@ -187,3 +187,4 @@ dialog.bottom-sheet::before { content:""; display:block; width:36px; height:4px;
 .swatch.clay { --swatch:#ad4e47; }
 .custom-swatch input { width:25px; height:21px; border:0; background:none; padding:0; cursor:pointer; }
 .settings-version { font-size:.74rem; color:var(--muted); }
+#upscale-stats { display:block; font-size:.76rem; margin-top:8px; line-height:1.6; font-variant-numeric:tabular-nums; }
