@@ -273,8 +273,9 @@ function displayResume(books) {
     if (container.hidden) return;
     const card = document.createElement('div');
     card.className = 'resume-card';
-    const copy = document.createElement('span');
+    const copy = document.createElement('div');
     copy.className = 'resume-copy';
+    copy.append(nodeWithText('h2', '正在阅读'));
     const title = nodeWithText('span', shelfTitle(last));
     title.className = 'resume-title';
     const record = shelfRecord(last);
@@ -282,6 +283,12 @@ function displayResume(books) {
     const chapter = last.lastChapter?.name || '第 ' + (record.position.index + 1) + (isShelfNovel(last) ? ' 节' : ' 页');
     const percent = Number.isFinite(record.fraction) ? Math.floor(record.fraction * 100) + '%' : '';
     copy.append(title, nodeWithText('small', [kind, chapter, percent].filter(Boolean).join(' · ')));
+    if (percent) {
+        const meter = document.createElement('progress');
+        meter.setAttribute('aria-label', '已读进度');
+        meter.value = record.fraction;
+        copy.append(meter);
+    }
     const actions = document.createElement('span');
     actions.className = 'resume-actions';
     const action = nodeWithText('button', '继续阅读');
@@ -298,13 +305,14 @@ function displayResume(books) {
     copy.append(actions);
     card.append(bookCover(last), copy);
     card.onclick = () => openShelfItem(last, true);
-    container.append(nodeWithText('h2', '正在阅读'), card);
+    container.append(card);
 }
 
 function displayShelf() {
     const items = [...Object.values(following), ...localItems];
     element('shelf-count').textContent = items.length + ' 本';
     const books = visibleItems(items);
+    element('shelf-total').textContent = books.length;
     const list = element('books');
     covers.reset();
     displayResume(books);
@@ -345,9 +353,11 @@ function displayShelf() {
     }
     list.replaceChildren(fragment);
     element('empty').hidden = books.length !== 0;
-    element('empty-title').textContent = items.length ? '没有匹配的书籍' : '书架空着';
-    element('empty-description').textContent = items.length ? '换个书名或查看全部藏书。' : '导入手机里的小说或漫画，随时离线阅读。';
+    element('empty-title').textContent = items.length ? '没有匹配的书籍' : '添加第一本书';
+    element('empty-description').textContent = items.length ? '换个书名或查看全部藏书。' : '导入小说或漫画，随时离线阅读。';
     element('sample-book').hidden = items.length !== 0;
+    element('empty-import').hidden = items.length !== 0;
+    element('reset-shelf').hidden = items.length === 0;
 }
 
 const localBangumi = bangumiCard(element('local-bangumi'), bridge);
@@ -673,7 +683,7 @@ window.paperImportStarted = () => {
 
 window.paperBatchStarted = (id, total) => {
     importBatch = { id, total, count:0, problems:[], cancelling:false };
-    element('import-files').disabled = true;
+    element('empty-import').disabled = element('import-files').disabled = true;
     element('import-folder').disabled = true;
     const stop = element('cancel-import');
     stop.hidden = false;
@@ -714,7 +724,7 @@ window.paperBatchFinished = (id, cancelled) => {
     const batch = importBatch;
     if (batch?.id !== id) return;
     importBatch = null;
-    element('import-files').disabled = false;
+    element('empty-import').disabled = element('import-files').disabled = false;
     element('import-folder').disabled = false;
     refreshLocalLibrary();
     displayShelf();
@@ -837,6 +847,12 @@ element('toggle-search').onclick = () => {
     }
 };
 element('import-files').onclick = () => openDialog('import-sheet');
+element('empty-import').onclick = () => element('import-files').click();
+element('reset-shelf').onclick = () => {
+    element('search').value = '';
+    document.querySelector('[data-category="all"]').click();
+    element('shelf-layout').focus();
+};
 element('pick-books').onclick = () => {
     element('import-sheet').close();
     if (bridge) bridge.selectFiles();

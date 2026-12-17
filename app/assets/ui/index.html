@@ -14,20 +14,19 @@
 <body>
     <main id="library">
         <header class="shelf-header">
-            <span class="compact-title" aria-hidden="true">书架</span>
+            <h1 id="shelf-label">书架</h1>
             <div class="shelf-header-actions">
                 <button class="icon-button" id="toggle-search" aria-label="搜索书架" aria-expanded="false" aria-controls="shelf-search">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
                 </button>
-                <button id="import-files" type="button">＋ 导入</button>
+                <button id="import-files" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>导入</button>
             </div>
         </header>
         <section class="library-content" aria-labelledby="shelf-label">
-            <h1 id="shelf-label">书架</h1>
-            <label class="search" id="shelf-search" hidden><input type="search" id="search" placeholder="搜索书名" aria-label="搜索书名"></label>
+            <label class="search" id="shelf-search" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg><input type="search" id="search" placeholder="搜索书名" aria-label="搜索书名"></label>
             <section id="resume-reading" hidden></section>
             <div class="collection-heading">
-                <h2><button type="button" id="shelf-layout" aria-haspopup="dialog">全部藏书</button></h2>
+                <h2><button type="button" id="shelf-layout" aria-haspopup="dialog" aria-label="全部藏书，排序和显示方式" aria-describedby="shelf-total">全部藏书<span id="shelf-total"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h2>
                 <button id="shelf-view-switch" type="button" data-current="grid" aria-label="切换为列表" aria-controls="books">
                     <svg class="show-list" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg>
                     <svg class="show-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -67,10 +66,17 @@
             </section>
             <ul id="books" class="shelf-list"></ul>
             <section class="empty" id="empty">
-                <span class="empty-book" aria-hidden="true"></span>
-                <h3 id="empty-title">书架空着</h3>
-                <p id="empty-description">导入手机里的小说或漫画，随时离线阅读。</p>
-                <button id="sample-book" class="secondary" type="button">试读 MOBI</button>
+                <svg class="empty-icon" viewBox="0 0 56 56" aria-hidden="true">
+                    <path d="M8 16q11-5 20 1v27q-9-6-20-1zM48 16q-11-5-20 1v27q9-6 20-1z"/>
+                    <path d="M35 15v13l4-3 4 3V15" fill="currentColor"/>
+                </svg>
+                <h3 id="empty-title">添加第一本书</h3>
+                <p id="empty-description">导入小说或漫画，随时离线阅读。</p>
+                <div class="empty-actions">
+                    <button id="empty-import" type="button" class="primary">导入书籍</button>
+                    <button id="sample-book" class="secondary" type="button">试读 MOBI</button>
+                    <button id="reset-shelf" type="button" class="secondary" hidden>查看全部藏书</button>
+                </div>
             </section>
         </section>
     </main>
@@ -123,7 +129,7 @@
                 <button type="button" data-catalog-type="novel" aria-pressed="false">轻小说</button>
             </div>
             <form id="catalog-search" class="catalog-search" hidden>
-                <label class="search"><span aria-hidden="true">⌕</span><input id="catalog-keyword" type="search"
+                <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg><input id="catalog-keyword" type="search"
                     placeholder="搜索书名或关键词" aria-label="搜索在线书源" maxlength="70" required></label>
                 <button type="submit" class="primary">搜索</button>
             </form>
@@ -323,7 +329,7 @@
             <label>音量键翻页 <input type="checkbox" data-toggle="volumeFlip"></label>
         </div></fieldset>
         <p class="dialog-toast" role="status" hidden></p>
-        <p class="settings-version" id="release-version">纸间 v0.2.23-bangumi.4</p>
+        <p class="settings-version" id="release-version">纸间 v0.2.23-bangumi.5</p>
     </dialog>
 
     <dialog id="spread-choice" class="bottom-sheet" aria-labelledby="spread-title">
@@ -333,7 +339,7 @@
     </dialog>
     <dialog id="contents" class="bottom-sheet" aria-labelledby="contents-title">
         <div class="dialog-heading"><h2 id="contents-title">目录</h2><button class="quiet" data-close="contents" type="button" autofocus>完成</button></div>
-        <label class="search" id="contents-search-box"><span aria-hidden="true">⌕</span><input type="search" id="contents-search" placeholder="搜索章节" aria-label="搜索章节"></label>
+        <label class="search" id="contents-search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg><input type="search" id="contents-search" placeholder="搜索章节" aria-label="搜索章节"></label>
         <form id="jump-form" hidden><label>跳到第 <input id="jump-page" type="number" required min="1" inputmode="numeric"> 页</label><button class="secondary" type="submit">跳转</button></form>
         <div id="contents-list"></div>
         <p class="muted" id="contents-empty" hidden>没有匹配的章节</p>

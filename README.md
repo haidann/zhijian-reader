@@ -1,6 +1,12 @@
 # 纸间
 
-纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[下载 v0.2.21](https://github.com/haidann/zhijian-reader/releases/tag/v0.2.21)
+纸间是一款面向 Galaxy S25 Ultra 的 Android 漫画和小说阅读器，支持本地导入和在线书源。[查看发布版本](https://github.com/haidann/zhijian-reader/releases)
+
+## 书架与阅读界面
+
+0.2.23-bangumi.5 在现有 Android WebView 上用本地 HTML 和 CSS 实现 shadcn/ui 风格，保留纯黑、浅色、跟随阅读背景和自定义强调色。无外部字体、CDN 或在线组件依赖。
+
+「正在阅读」显示上次阅读位置和进度条。点「全部藏书」可排序或更换视图，旁边的数字随搜索和分类变化。没有结果时，点「查看全部藏书」即可清空搜索并重置分类。
 
 ## Bangumi 作品资料
 

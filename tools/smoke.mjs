@@ -94,6 +94,10 @@ try {
         }
     };
 
+    await page.locator('#empty-import').click();
+    await page.locator('#import-sheet[open]').waitFor();
+    await page.locator('[data-close="import-sheet"]').click();
+    assert.equal(await page.locator('#shelf-total').textContent(), '0');
     await page.locator('#sample-book').click();
     await expectText('.novel', '计算机和一部旧收音机');
     assert.equal(requestedModules.has('/vendor/purify.es.mjs'), true);
@@ -288,6 +292,16 @@ try {
             view === 'grid' ? 3 : 1);
     };
     await checkView('grid');
+    await native.locator('#toggle-search').click();
+    await native.locator('#search').fill('未找到的书');
+    await native.locator('[data-category="novel"]').click();
+    assert.equal(await native.locator('#shelf-total').textContent(), '0');
+    await native.locator('#reset-shelf').click();
+    assert.equal(await native.locator('#search').inputValue(), '');
+    assert.equal(await native.locator('[data-category="all"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await native.locator('#shelf-total').textContent(), '1');
+    await native.locator('#toggle-search').click();
+    console.log('PASS empty shelf import, result count, search and category reset');
     await viewSwitch.click();
     await native.reload();
     await checkView('list');
@@ -1050,6 +1064,7 @@ try {
     await interaction.locator('[data-close="contents"]').click();
     await interaction.locator('#back').click();
     assert.match(await interaction.locator('#resume-reading').textContent(), /正在阅读.*庭院长篇.*继续阅读/);
+    assert.ok(await interaction.locator('#resume-reading progress').evaluate(p => p.value > 0 && p.value <= 1));
     await interaction.locator('#shelf-layout').click();
     await interaction.locator('button[data-view=grid]').click();
     await interaction.locator('#shelf-order').selectOption('title');

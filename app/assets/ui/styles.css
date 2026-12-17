@@ -27,12 +27,6 @@ h1,h2,h3,p { margin:0; }
 .shelf-header,.reader-header { display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .shelf-header { min-height:62px; padding:6px 18px; background:var(--card); }
 .shelf-header-actions { display:flex; align-items:center; gap:4px; }
-.wordmark { display:flex; align-items:center; gap:11px; }
-.wordmark h1 { font-family:"Noto Serif CJK SC",serif; font-size:1.48rem; letter-spacing:.08em; }
-.book-mark { width:26px; height:23px; position:relative; display:inline-block; }
-.book-mark::before,.book-mark::after { content:""; position:absolute; top:3px; width:11px; height:16px; background:var(--green); }
-.book-mark::before { left:1px; border-radius:1px 4px 1px 1px; transform:skewY(8deg); }
-.book-mark::after { right:1px; border-radius:4px 1px 1px 1px; transform:skewY(-8deg); }
 .library-content { width:min(100%,760px); align-self:center; padding:24px 18px 16px; flex:1; }
 .shelf-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:19px; }
 .shelf-heading h2 { font-family:"Noto Serif CJK SC",serif; font-size:1.75rem; letter-spacing:-.02em; }
@@ -90,9 +84,6 @@ h1,h2,h3,p { margin:0; }
 .empty h3 { font-size:1.1rem; }
 .empty p,.import-status { font-size:.88rem; color:var(--muted); }
 .empty button { margin-top:3px; }
-.empty-book { width:47px; height:37px; display:block; position:relative; border:2px solid var(--green); border-radius:3px 3px 8px 8px; transform:rotate(-8deg); opacity:.65; }
-.empty-book::before { content:""; position:absolute; height:32px; left:20px; top:1px; border-left:2px solid var(--green); }
-.empty-book::after { content:""; position:absolute; width:11px; height:10px; top:10px; left:5px; border-block:2px solid var(--green); }
 .shelf-footer { display:flex; justify-content:space-between; width:min(100%,760px); align-self:center; padding:9px 18px 16px; color:var(--muted); font-size:.75rem; }
 .import-panel { display:grid; gap:7px; margin:0 0 12px; padding:9px 11px; border:1px solid var(--line);
     border-radius:10px; background:var(--card); }

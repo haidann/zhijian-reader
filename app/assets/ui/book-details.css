@@ -1,12 +1,11 @@
 /* The title bar and tabs share an opaque surface once the cover has scrolled away. */
 #catalog.work-mode, #local-bangumi {
-    --book-blue:#346ff3;
+    --book-blue:var(--green);
     --book-ink:#654d81;
     --book-bar:56px;
     overflow-anchor:none;
 }
 :root:is([data-theme=night],[data-theme=black]) :is(#catalog.work-mode,#local-bangumi) {
-    --book-blue:#9ebdff;
     --book-ink:#d6bcfa;
 }
 .work-mode .catalog-header {
@@ -64,10 +63,12 @@
 .book-shelf { margin:16px 0 12px; }
 #book-stats { font-size:.8rem; line-height:1.6; overflow-wrap:anywhere; }
 #book-stats b { font-weight:600; }
-#catalog #save-work { flex:none; max-width:47%; background:transparent; border:1px solid var(--muted);
-    padding:6px 13px; border-radius:30px; color:var(--text); font-size:.84rem; }
-#work-index { min-width:44px; display:grid; place-items:center; color:var(--text); background:none; }
-#resume-work { flex:1; min-width:0; border-radius:32px; background:#346ff3; color:white;
+#catalog #save-work { flex:none; max-width:47%; background:var(--panel); border:1px solid var(--line);
+    padding:6px 13px; border-radius:var(--radius); color:var(--text); font-size:.84rem; }
+#catalog #save-work[aria-pressed=true] { color:var(--green); border-color:var(--green); }
+#work-index { min-width:44px; display:grid; place-items:center; color:var(--text);
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); }
+#resume-work { flex:1; min-width:0; border-radius:var(--radius); background:var(--text); color:var(--shell);
     min-height:44px; padding:8px 16px; font-weight:550; font-size:.95rem; white-space:normal; overflow-wrap:anywhere; }
 .book-tabs { position:sticky; top:var(--book-bar); z-index:3; display:flex; padding:0 10%;
     margin:4px -18px 0; background:var(--shell); }
@@ -104,7 +105,7 @@
 .folded-text:not(.expanded) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:var(--lines); overflow:hidden; }
 .bgm-card button.text-toggle { display:block; margin-left:auto; padding:0; color:var(--book-blue); }
 .detail-tags { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 22px; }
-.detail-tags span { padding:6px 12px; max-width:100%; font-size:.8rem; border:1px solid var(--muted); border-radius:9px; }
+.detail-tags span { padding:4px 9px; max-width:100%; font-size:.8rem; background:var(--card); border-radius:6px; }
 .book-facts { display:grid; grid-template-columns:max-content 1fr; gap:8px 20px; margin:0; font-size:.88rem; }
 .book-facts dd { margin:0; min-width:0; }
 .detail-picture { position:relative; overflow:hidden; display:grid; place-items:center; background:var(--highlight);
