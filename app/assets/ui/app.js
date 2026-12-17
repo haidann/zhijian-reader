@@ -366,7 +366,8 @@ function bookActions(item) {
         requestRemoval(item);
     };
     openDialog('book-actions');
-    if (!item.catalogId) localBangumi.show('local:' + item.id, () => shelfTitle(item));
+    if (!item.catalogId) localBangumi.show('local:' + item.id, () => shelfTitle(item), null,
+        isShelfNovel(item) ? 'novel' : 'manga');
     else localBangumi.clear();
 }
 

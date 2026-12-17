@@ -79,6 +79,10 @@ export function updateHero(panel, subject, online) {
         }
     }
     panel.querySelector('#source-info').open = !subject?.summary?.trim();
+    if (panel.querySelector('#work-cover .detail-picture')) {
+        panel.querySelector('#work-cover').replaceChildren();
+        panel.querySelector('.book-backdrop').replaceChildren();
+    }
     if (!panel.querySelector('#work-cover img') && subject?.images?.common) {
         const src = subject.images.common;
         panel.querySelector('#work-cover').replaceChildren(thumbnail(src,subject.name));
@@ -257,7 +261,7 @@ export function setupSections(panel, id, fetchData, signal, matching = false) {
             }
         }
         if (id) next();
-        else status.textContent = matching ? '正在匹配 Bangumi 书籍…' : '请先在详情中确认 Bangumi 条目。';
+        else status.textContent = matching ? '正在匹配 Bangumi 书籍…' : '未匹配到，暂无数据';
         return block;
     }
     function select(section) {

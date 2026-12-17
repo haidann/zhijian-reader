@@ -475,6 +475,7 @@ export function onlineCatalog(bridge, callbacks) {
 
     function loadDirectory() {
         needsDirectory = false;
+        const current = work;
         load(signal => query('detail', { work:work.id }, signal), data => {
             work.name = data.name || work.name;
             titleBar.textContent = byId('catalog-work-title').textContent = work.name;
@@ -483,9 +484,11 @@ export function onlineCatalog(bridge, callbacks) {
             group.replaceChildren(...data.groups.map(option => new Option(option.name, option.id)));
             byId('catalog-group-label').hidden = data.groups.length < 2;
             loadChapters();
-        }, '正在加载作品…');
-        const current = work;
-        bangumi.show(current.shelfId, () => current.name, { type, author:current.author, panel:workPanel });
+        }, '正在加载作品…').then(() => {
+            // Prefer the complete title from the work page, even if the listing truncated it.
+            if (current === work && mode === 'work' && !catalog.hidden)
+                bangumi.show(current.shelfId, () => current.name, { type, author:current.author, panel:workPanel });
+        });
     }
 
     function updateSelection() {

@@ -91,6 +91,12 @@
 #full-directory,#online-bangumi { scroll-margin-top:calc(var(--book-bar) + 54px); }
 #full-directory { margin-top:18px; border-top:1px solid var(--line); }
 #online-bangumi { background:none; border:0; padding:0; margin:0; font-size:.92rem; }
+.bgm-match,.local-intro > div { flex:1; min-width:0; }
+.bgm-match .bgm-title { display:block; font-size:1.05rem; line-height:1.4; }
+.bgm-card .bgm-head > button { color:var(--book-blue); }
+#online-bangumi .bgm-head:not(form) { background:var(--card); border-radius:14px; padding:9px 12px; margin-top:16px; }
+.local-intro .bgm-head { flex-wrap:wrap; gap:2px 8px; }
+.local-intro .bgm-match { min-width:min(100%,8em); }
 #online-bangumi form { flex-wrap:wrap; }
 #online-bangumi form input { min-width:6em; }
 #source-info summary { cursor:pointer; color:var(--muted); font-size:.87rem; padding:12px 0; }
